@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui">
+  <ribbon>
+    <tabs>
+      <tab id="ResearchFlowTab" label="ResearchFlow">
+        <group id="ResearchFlowInsert" label="Citations">
+          <button id="RFAddEditCitation" label="Add/Edit Citation" size="large" image="rfCitation" onAction="RFAddEditCitation" screentip="Add or edit a ResearchFlow citation" supertip="Open your complete ResearchFlow library, select one or more saved references, and add page locators." keytip="C"/>
+          <button id="RFAddEditBibliography" label="Add/Edit Bibliography" size="large" image="rfBibliography" onAction="RFAddEditBibliography" screentip="Add or update the bibliography" supertip="Generate the reference list from every live ResearchFlow citation used in this document." keytip="B"/>
+          <button id="RFAddAnnotation" label="Add Annotation" size="large" image="rfAnnotation" onAction="RFAddAnnotation" screentip="Annotate selected text" keytip="A"/>
+          <button id="RFAddNote" label="Add Note" size="large" image="rfNote" onAction="RFAddNote" screentip="Insert a Word footnote" keytip="N"/>
+        </group>
+        <group id="ResearchFlowDocument" label="Document">
+          <button id="RFDocumentPreferences" label="Document Preferences" image="rfPreferences" onAction="RFDocumentPreferences"/>
+          <button id="RFRefresh" label="Refresh" image="rfRefresh" onAction="RFRefresh"/>
+          <button id="RFUnlinkCitations" label="Unlink Citations" image="rfUnlink" onAction="RFUnlinkCitations" screentip="Convert live citations to plain text"/>
+        </group>
+        <group id="ResearchFlowApplication" label="ResearchFlow">
+          <button id="RFOpenApp" label="Open ResearchFlow" image="rfOpen" onAction="RFOpenApp"/>
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+</customUI>

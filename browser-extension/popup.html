@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>ResearchFlow Connector</title>
+    <link rel="stylesheet" href="popup.css" />
+  </head>
+  <body>
+    <header><b>R</b><span><strong>ResearchFlow</strong><small>Browser Connector</small></span></header>
+    <main>
+      <div id="status" class="status">Checking the local connector…</div>
+      <div id="update" class="update" hidden></div>
+      <section id="pairing" hidden>
+        <p>Generate a pairing code from ResearchFlow’s Browser panel, then enter it here.</p>
+        <input id="code" inputmode="numeric" maxlength="6" placeholder="6-digit code" />
+        <button id="pair">Pair connector</button>
+      </section>
+      <section id="saving" hidden>
+        <p>Save this page’s structured scholarly metadata to your persistent library.</p>
+        <label for="project">Project</label>
+        <select id="project"><option value="">Unfiled library</option></select>
+        <button id="save">Save to ResearchFlow</button>
+      </section>
+      <p id="message" role="status"></p>
+    </main>
+    <script src="popup.js"></script>
+  </body>
+</html>
