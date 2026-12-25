@@ -28,6 +28,10 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
+      # The npm postinstall targets Electron; node --test uses Node itself.
+      - name: Rebuild SQLite for Node tests
+        run: npm rebuild better-sqlite3
+
       - name: Run automated tests
         run: npm test
 

@@ -35,14 +35,24 @@ jobs:
       - name: Install locked dependencies
         run: npm ci
 
+      # The npm postinstall targets Electron; node --test uses Node itself.
+      - name: Rebuild SQLite for Node tests
+        run: npm rebuild better-sqlite3
+
       - name: Run automated tests
         run: npm test
 
       - name: Build interface
         run: npm run build
 
+      - name: Restore Electron native dependencies
+        run: npx electron-builder install-app-deps
+
       - name: Build NSIS installer
         run: npx electron-builder --win nsis --publish never
+
+      - name: Verify packaged Windows native modules
+        run: npm run verify:win-native
 
       - name: Upload installer artifact
         uses: actions/upload-artifact@v4
