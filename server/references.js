@@ -1,18 +1,22 @@
-const DOI_RE = /\b10\.\d{4,9}\/[-._;()/:A-Z0-9]+\b/i;
 const URL_RE = /https?:\/\/[^\s<>"]+/i;
 const ISBN_RE = /(?:ISBN(?:-1[03])?:?\s*)?(97[89][\s-]?)?\d[\d\s-]{8,15}[\dX]/i;
 const PMID_RE = /\bPMID\s*:?\s*(\d{6,9})\b/i;
 import {
+  bibliographyEntries,
   creatorsToStorage,
+  DEFAULT_CITATION_STYLE,
   formatCitation,
   formatReference,
   normalizeCreators,
   parseCreators,
   primaryCreatorFamily,
 } from "../shared/citations.js";
+import { extractDoi, normalizeDoi } from "../shared/doi.js";
 
 export {
+  bibliographyEntries,
   creatorsToStorage,
+  DEFAULT_CITATION_STYLE,
   formatCitation,
   formatReference,
   normalizeCreators,
@@ -47,7 +51,7 @@ export function splitReferences(text = "") {
 }
 
 export function extractIdentifiers(original, index = 0) {
-  const doi = original.match(DOI_RE)?.[0]?.replace(/[.,;)]+$/, "");
+  const doi = extractDoi(original) || undefined;
   const url = original.match(URL_RE)?.[0]?.replace(/[.,;)]+$/, "");
   const isbnRaw = original.match(ISBN_RE)?.[0];
   const isbn = isbnRaw
@@ -130,7 +134,7 @@ export function crossrefToReference(item, original) {
     issue: item.issue || "",
     pages: item.page || "",
     articleNumber: item["article-number"] || "",
-    doi: item.DOI,
+    doi: normalizeDoi(item.DOI),
     isbn: item.ISBN?.[0] || "",
     issn: (item.ISSN || []).join("; "),
     url: item.URL,
@@ -144,6 +148,7 @@ export function crossrefToReference(item, original) {
 
 export function recordsFromSpreadsheet(rows = []) {
   const aliases = {
+    globalId: ["researchflow id", "researchflowid", "global id", "globalid"],
     title: ["title", "item title", "article title", "book title"],
     authors: ["authors", "author", "creators", "creator"],
     year: ["year", "publication year"],
@@ -182,6 +187,7 @@ export function recordsFromSpreadsheet(rows = []) {
     const date = read("date");
     const record = {
       ...extracted,
+      globalId: read("globalId"),
       title: read("title") || extracted.title || "",
       authors: creatorsToStorage(creators, authors),
       creators,
@@ -192,7 +198,7 @@ export function recordsFromSpreadsheet(rows = []) {
       volume: read("volume"),
       issue: read("issue"),
       pages: read("pages"),
-      doi: read("doi").replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "") || extracted.doi,
+      doi: normalizeDoi(read("doi")) || extracted.doi,
       isbn: read("isbn") || extracted.isbn,
       issn: read("issn"),
       url: read("url") || extracted.url,
@@ -314,7 +320,7 @@ export function prepareReferencesForVerification(refs, limit = 500) {
     : [];
 }
 
-export function exportReferences(items, format = "csv", style = "Harvard") {
+export function exportReferences(items, format = "csv", style = DEFAULT_CITATION_STYLE) {
   if (format === "bibtex")
     return items
       .map(
@@ -332,12 +338,13 @@ export function exportReferences(items, format = "csv", style = "Harvard") {
       })
       .join("\n\n");
   if (format === "txt")
-    return items.map((r) => formatReference(r, style)).join("\n\n");
+    return bibliographyEntries(items, style).map(({ text }) => text).join("\n\n");
   const esc = (v) => `"${String(v || "").replaceAll('"', '""')}"`;
   return [
-    "Original,Title,Authors,Year,Publication,DOI,URL,Status",
+    "ResearchFlowID,Original,Title,Authors,Year,Publication,DOI,URL,Status",
     ...items.map((r) =>
       [
+        r.globalId,
         r.original,
         r.title,
         r.authors,

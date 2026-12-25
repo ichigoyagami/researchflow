@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {
+  bibliographyEntries,
+  DEFAULT_CITATION_STYLE,
   splitReferences,
   extractIdentifiers,
   crossrefToReference,
@@ -69,6 +71,54 @@ test("preserves every creator and formats two- and three-author Harvard citation
   assert.match(formatReference({ ...source, creators: [...creators, third] }, "Harvard"), /Bisaillon, L\., Rankin, J\. and Smith, A\./);
 });
 
+test("uses Cite Them Right Harvard by default", () => {
+  const source = {
+    id: 1,
+    authors: "Bisaillon, Laura; Rankin, Janet; Smith, Alex",
+    year: "2013",
+    title: "Navigating fieldwork",
+    type: "Journal Article",
+    publication: "Research Journal",
+    volume: "14",
+    issue: "1",
+    pages: "1-20",
+    doi: "https://doi.org/10.17169/fqs-14.1.1829",
+  };
+  assert.equal(DEFAULT_CITATION_STYLE, "Cite Them Right Harvard");
+  assert.equal(
+    formatCitation([source], [{ locator: "24-25" }]),
+    "(Bisaillon, Rankin and Smith, 2013, pp. 24-25)",
+  );
+  assert.equal(
+    formatReference(source),
+    "Bisaillon, L., Rankin, J. and Smith, A. (2013). 'Navigating fieldwork', Research Journal, 14(1), pp. 1-20. Available at: https://doi.org/10.17169/fqs-14.1.1829.",
+  );
+});
+
+test("deduplicates references and assigns matching author-year suffixes", () => {
+  const alpha = {
+    id: 10,
+    authors: "Smith, Jane",
+    year: "2024",
+    title: "Alpha study",
+    type: "Journal Article",
+    publication: "Research Journal",
+    doi: "10.1000/alpha",
+  };
+  const zulu = { ...alpha, id: 11, title: "Zulu study", doi: "10.1000/zulu" };
+  const duplicate = { ...alpha, id: 12, doi: "https://doi.org/10.1000/alpha" };
+  const entries = bibliographyEntries([zulu, duplicate, alpha], DEFAULT_CITATION_STYLE);
+  assert.equal(entries.length, 2);
+  assert.match(entries[0].text, /\(2024a\)/);
+  assert.match(entries[1].text, /\(2024b\)/);
+  assert.equal(
+    formatCitation([zulu], [{}], DEFAULT_CITATION_STYLE, {
+      contextSources: [alpha, zulu],
+    }),
+    "(Smith, 2024b)",
+  );
+});
+
 test("Crossref and spreadsheet imports retain structured creators and journal fields", () => {
   const matched = crossrefToReference({
     title: ["Fieldwork"], author: [{ given: "Laura", family: "Bisaillon" }, { given: "Janet", family: "Rankin" }],
@@ -77,9 +127,12 @@ test("Crossref and spreadsheet imports retain structured creators and journal fi
   assert.equal(matched.creators.length, 2);
   assert.equal(matched.authors, "Bisaillon, Laura; Rankin, Janet");
   assert.equal(matched.volume, "14");
-  const [sheet] = recordsFromSpreadsheet([{ Title: "Fieldwork", Authors: "Laura Bisaillon, Janet Rankin", Year: "2013", Journal: "FQS", DOI: "10.1/example" }]);
+  const [sheet] = recordsFromSpreadsheet([{ "ResearchFlow ID": "rfid:shared-source-1", Title: "Fieldwork", Authors: "Laura Bisaillon, Janet Rankin", Year: "2013", Journal: "FQS", DOI: "10.1/example" }]);
   assert.equal(sheet.creators.length, 2);
   assert.equal(sheet.publication, "FQS");
+  assert.equal(sheet.globalId, "rfid:shared-source-1");
+  assert.match(exportReferences([sheet], "csv"), /^ResearchFlowID,/);
+  assert.match(exportReferences([sheet], "csv"), /rfid:shared-source-1/);
 });
 
 test("verifies selected references and preserves the full allowed batch", () => {

@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { monitorEventLoopDelay } from "node:perf_hooks";
 
 const dataDir = process.env.RESEARCHFLOW_DATA_DIR || path.resolve("data");
 const logDir = path.join(dataDir, "logs");
@@ -9,6 +10,8 @@ const MAX_LOG_BYTES = 2 * 1024 * 1024;
 const MAX_ENTRIES = 800;
 let developerMode = false;
 let memoryEntries = [];
+const eventLoopDelay = monitorEventLoopDelay({ resolution: 20 });
+eventLoopDelay.enable();
 
 fs.mkdirSync(logDir, { recursive: true });
 
@@ -101,6 +104,9 @@ export function clearDiagnostics() {
 }
 
 export function systemDiagnostics() {
+  const memory = process.memoryUsage();
+  const toMb = (bytes) => Math.round((Number(bytes) / 1024 / 1024) * 10) / 10;
+  const toMs = (nanoseconds) => Math.round((Number(nanoseconds) / 1_000_000) * 10) / 10;
   return {
     appVersion: process.env.RESEARCHFLOW_APP_VERSION || "development",
     node: process.version,
@@ -109,6 +115,18 @@ export function systemDiagnostics() {
     developerMode,
     logFile,
     processUptimeSeconds: Math.round(process.uptime()),
+    memory: {
+      rssMb: toMb(memory.rss),
+      heapUsedMb: toMb(memory.heapUsed),
+      heapTotalMb: toMb(memory.heapTotal),
+      externalMb: toMb(memory.external),
+      arrayBuffersMb: toMb(memory.arrayBuffers),
+    },
+    eventLoopDelayMs: {
+      mean: Number.isFinite(eventLoopDelay.mean) ? toMs(eventLoopDelay.mean) : 0,
+      p99: Number.isFinite(eventLoopDelay.percentile(99)) ? toMs(eventLoopDelay.percentile(99)) : 0,
+      max: Number.isFinite(eventLoopDelay.max) ? toMs(eventLoopDelay.max) : 0,
+    },
   };
 }
 
@@ -121,6 +139,7 @@ export function diagnosticReport(entries, context = {}) {
     `Platform: ${system.platform} / ${system.osRelease}`,
     `Node: ${system.node}`,
     `Developer mode: ${system.developerMode ? "enabled" : "disabled"}`,
+    `Runtime: ${JSON.stringify({ memory: system.memory, eventLoopDelayMs: system.eventLoopDelayMs, uptimeSeconds: system.processUptimeSeconds })}`,
     `Context: ${JSON.stringify(cleanValue(context))}`,
     "",
     "Events (oldest to newest):",

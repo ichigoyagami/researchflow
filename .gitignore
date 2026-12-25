@@ -1,0 +1,42 @@
+node_modules/
+dist/
+release/
+build-logs/
+coverage/
+
+# ResearchFlow user profile, references, attachments and diagnostics
+data/
+attachments/
+backups/
+logs/
+researchflow.db*
+*.sqlite
+*.sqlite3
+connector.json
+install-location.txt
+
+# Local configuration and signing material
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+*.pem
+*.key
+*.cer
+*.crt
+
+# Editors and operating systems
+.vs/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.log
+
+# Legacy build folders
+word-addin/bin/
+word-addin/obj/
+word-addin/deploy/
+word-addin/build-output/

@@ -258,9 +258,10 @@ Private Function GetDocumentStyle() As String
     On Error Resume Next
     GetDocumentStyle = ActiveDocument.Variables(StyleVariable).Value
     On Error GoTo 0
+    If GetDocumentStyle = "Harvard" Then GetDocumentStyle = "Generic Harvard"
     Select Case GetDocumentStyle
-        Case "Harvard", "APA 7th", "IEEE", "MLA 9th"
-        Case Else: GetDocumentStyle = "Harvard"
+        Case "Cite Them Right Harvard", "Institution Harvard", "Generic Harvard", "APA 7th", "IEEE", "MLA 9th"
+        Case Else: GetDocumentStyle = "Cite Them Right Harvard"
     End Select
 End Function
 
@@ -361,14 +362,20 @@ PickerFinished:
     Application.StatusBar = False
 End Function
 
+Private Function CitationIdentityKey(ByRef fields() As String) As String
+    CitationIdentityKey = LCase$(Trim$(ItemField(fields, 4)))
+    If CitationIdentityKey = "" Then CitationIdentityKey = "local:" & Trim$(ItemField(fields, 0))
+End Function
+
 Private Sub AddIdsToOrder(ByVal data As String, ByVal order As Object)
-    Dim lines() As String, fields() As String, i As Long, sourceId As String
+    Dim lines() As String, fields() As String, i As Long, sourceId As String, identityKey As String
     lines = Split(Normalized(data), vbLf)
     For i = 1 To UBound(lines)
         If Trim$(lines(i)) <> "" Then
             fields = Split(lines(i), vbTab)
             sourceId = ItemField(fields, 0)
-            If sourceId <> "" And Not order.Exists(sourceId) Then order.Add sourceId, order.Count + 1
+            identityKey = CitationIdentityKey(fields)
+            If sourceId <> "" And Not order.Exists(identityKey) Then order.Add identityKey, order.Count + 1
         End If
     Next i
 End Sub
@@ -386,7 +393,7 @@ End Function
 
 Private Function NumberedCitationData(ByVal data As String, ByVal order As Object) As String
     Dim lines() As String, fields() As String, output As String
-    Dim i As Long, sourceId As String
+    Dim i As Long, sourceId As String, identityKey As String
     lines = Split(Normalized(data), vbLf)
     output = GetDocumentStyle()
     For i = 1 To UBound(lines)
@@ -394,8 +401,9 @@ Private Function NumberedCitationData(ByVal data As String, ByVal order As Objec
             fields = Split(lines(i), vbTab)
             sourceId = ItemField(fields, 0)
             If sourceId <> "" Then
-                If Not order.Exists(sourceId) Then order.Add sourceId, order.Count + 1
-                output = output & vbLf & sourceId & vbTab & ItemField(fields, 1) & vbTab & ItemField(fields, 2) & vbTab & ItemField(fields, 3) & vbTab & CStr(order(sourceId))
+                identityKey = CitationIdentityKey(fields)
+                If Not order.Exists(identityKey) Then order.Add identityKey, order.Count + 1
+                output = output & vbLf & sourceId & vbTab & ItemField(fields, 1) & vbTab & ItemField(fields, 2) & vbTab & ItemField(fields, 3) & vbTab & CStr(order(identityKey)) & vbTab & ItemField(fields, 4) & vbTab & ItemField(fields, 5)
             End If
         End If
     Next i
@@ -403,8 +411,428 @@ Private Function NumberedCitationData(ByVal data As String, ByVal order As Objec
 End Function
 
 Private Function RenderCitation(ByVal data As String, ByVal order As Object) As String
-    RenderCitation = RFRequest("POST", "/api/word/vba/citation-set", NumberedCitationData(data, order))
+    RenderCitation = RFRequest("POST", "/api/word/vba/citation-set", _
+        NumberedCitationData(data, order) & vbLf & "__RF_CONTEXT__" & vbLf & BibliographyData())
 End Function
+
+Private Function MaskedDocumentText() As String
+    Dim documentRange As Range, candidate As ContentControl
+    Dim output As String, offset As Long, length As Long
+    Set documentRange = ActiveDocument.Content
+    output = documentRange.Text
+    For Each candidate In ActiveDocument.ContentControls
+        If Left$(candidate.Tag, Len(CitationPrefix)) = CitationPrefix Or candidate.Tag = BibliographyTag Then
+            offset = candidate.Range.Start - documentRange.Start + 1
+            length = candidate.Range.End - candidate.Range.Start
+            If offset >= 1 And length > 0 And offset + length - 1 <= Len(output) Then
+                Mid$(output, offset, length) = String$(length, " ")
+            End If
+        End If
+    Next candidate
+    MaskedDocumentText = output
+End Function
+
+Private Function WaitForConversion(ByVal sessionId As String) As String
+    Dim started As Single, response As String
+    Application.StatusBar = "ResearchFlow: review tagged citation matches in the Find and Replace window."
+    started = Timer
+    Do While ElapsedSeconds(started) < 900
+        DoEvents
+        response = Normalized(RFRequest("GET", "/api/word/vba/conversion/result/" & sessionId))
+        If response = "" Then GoTo ConversionFinished
+        If response = "CANCELLED" Then GoTo ConversionFinished
+        If Left$(response, 5) = "FOCUS" Then
+            FocusConversionRange response
+        ElseIf Left$(response, 8) = "COMPLETE" Then
+            WaitForConversion = Mid$(response, 10)
+            GoTo ConversionFinished
+        End If
+        Sleep 500
+    Loop
+    MsgBox "The citation Find and Replace review timed out. Scan the document again.", vbExclamation, "ResearchFlow"
+ConversionFinished:
+    Application.StatusBar = False
+End Function
+
+Private Sub FocusConversionRange(ByVal response As String)
+    Dim lines() As String, relativeStart As Long, relativeEnd As Long
+    Dim expectedText As String, target As Range
+    On Error GoTo FocusFailed
+    lines = Split(Normalized(response), vbLf)
+    If UBound(lines) < 3 Then Exit Sub
+    relativeStart = CLng(lines(1))
+    relativeEnd = CLng(lines(2))
+    expectedText = lines(3)
+    Set target = ActiveDocument.Range(ActiveDocument.Content.Start + relativeStart, _
+        ActiveDocument.Content.Start + relativeEnd)
+    If Trim$(target.Text) <> Trim$(expectedText) Then
+        Application.StatusBar = "ResearchFlow: that citation changed after scanning; scan again before replacing it."
+        Exit Sub
+    End If
+    target.Select
+    Application.Activate
+    Application.StatusBar = "ResearchFlow: selected the detected citation. Return to the review window when ready."
+    Exit Sub
+FocusFailed:
+    Application.StatusBar = "ResearchFlow: Word could not select that detected citation."
+End Sub
+
+Private Function RangeContainsResearchFlowControl(ByVal target As Range) As Boolean
+    Dim candidate As ContentControl
+    For Each candidate In ActiveDocument.ContentControls
+        If Left$(candidate.Tag, Len(CitationPrefix)) = CitationPrefix Or candidate.Tag = BibliographyTag Then
+            If target.Start < candidate.Range.End And target.End > candidate.Range.Start Then
+                RangeContainsResearchFlowControl = True
+                Exit Function
+            End If
+        End If
+    Next candidate
+End Function
+
+Private Function InsertConvertedCitation(ByVal relativeStart As Long, ByVal relativeEnd As Long, _
+    ByVal expectedText As String, ByVal citationData As String, ByVal order As Object) As Boolean
+    Dim target As Range, rendered As String, citation As ContentControl, key As String
+    Set target = ActiveDocument.Range(ActiveDocument.Content.Start + relativeStart, _
+        ActiveDocument.Content.Start + relativeEnd)
+    If RangeContainsResearchFlowControl(target) Then Exit Function
+    If Trim$(target.Text) <> Trim$(expectedText) Then Exit Function
+    rendered = RenderCitation(citationData, order)
+    If rendered = "" Then Exit Function
+    target.Text = rendered
+    target.End = target.Start + Len(rendered)
+    key = NewCitationKey()
+    Set citation = ActiveDocument.ContentControls.Add(wdContentControlRichText, target)
+    citation.Tag = CitationPrefix & key
+    citation.Title = "ResearchFlow Citation"
+    citation.Appearance = wdContentControlBoundingBox
+    SaveCitationData citation, citationData
+    AddIdsToOrder citationData, order
+    InsertConvertedCitation = True
+End Function
+
+Private Sub ApplyConversionResult(ByVal resultData As String)
+    Dim lines() As String, fields() As String, style As String, citationData As String
+    Dim i As Long, relativeStart As Long, relativeEnd As Long, expectedText As String
+    Dim converted As Long, skipped As Long, order As Object
+    lines = Split(Normalized(resultData), vbLf)
+    If UBound(lines) < 1 Then Exit Sub
+    style = lines(0)
+    SetDocumentStyle style
+    Set order = DocumentCitationOrder()
+    i = 1
+    Do While i <= UBound(lines)
+        If Trim$(lines(i)) = "" Then
+            i = i + 1
+        Else
+            fields = Split(lines(i), vbTab)
+            If ItemField(fields, 0) <> "C" Then
+                i = i + 1
+            Else
+                relativeStart = CLng(ItemField(fields, 1))
+                relativeEnd = CLng(ItemField(fields, 2))
+                expectedText = ItemField(fields, 3)
+                citationData = style
+                i = i + 1
+                Do While i <= UBound(lines)
+                    fields = Split(lines(i), vbTab)
+                    If ItemField(fields, 0) = "E" Then Exit Do
+                    If ItemField(fields, 0) = "I" Then
+                        citationData = citationData & vbLf & ItemField(fields, 1) & vbTab & _
+                            ItemField(fields, 2) & vbTab & ItemField(fields, 3) & vbTab & _
+                            ItemField(fields, 4) & vbTab & ItemField(fields, 5) & vbTab & _
+                            ItemField(fields, 6)
+                    End If
+                    i = i + 1
+                Loop
+                If InsertConvertedCitation(relativeStart, relativeEnd, expectedText, citationData, order) Then
+                    converted = converted + 1
+                Else
+                    skipped = skipped + 1
+                End If
+                i = i + 1
+            End If
+        End If
+    Loop
+    If converted > 0 Then RFRefresh Nothing
+    MsgBox CStr(converted) & " citation" & IIf(converted = 1, " was", "s were") & _
+        " replaced with live ResearchFlow citation" & IIf(converted = 1, ".", "s.") & _
+        IIf(skipped > 0, vbCrLf & CStr(skipped) & " changed or protected citation(s) were skipped.", ""), _
+        vbInformation, "ResearchFlow Citation Find and Replace"
+End Sub
+
+Public Sub RFConvertCitations(control As IRibbonControl)
+    Dim sessionId As String, resultData As String, response As String, failureText As String
+    Dim payload As String
+    If CitationCommandRunning Then
+        If MsgBox("A ResearchFlow Word request is already running." & vbCrLf & vbCrLf & _
+            "Cancel the active request?", vbQuestion + vbYesNo, "ResearchFlow") = vbYes Then
+            RFRequest "POST", "/api/word/vba/conversion/cancel-active", "RESET"
+            RFRequest "POST", "/api/word/vba/picker/cancel-active", "RESET"
+        End If
+        Exit Sub
+    End If
+    CitationCommandRunning = True
+    On Error GoTo ConversionFailed
+    Application.StatusBar = "ResearchFlow: scanning this document for plain-text citations..."
+    payload = GetDocumentStyle() & vbLf & MaskedDocumentText()
+    sessionId = RFRequest("POST", "/api/word/vba/conversion/start", payload)
+    If sessionId = "NONE" Then
+        MsgBox "No plain-text author-year citations were found outside existing ResearchFlow fields.", _
+            vbInformation, "ResearchFlow Citation Find and Replace"
+        sessionId = ""
+        GoTo ConversionDone
+    End If
+    If sessionId = "" Then GoTo ConversionDone
+    resultData = WaitForConversion(sessionId)
+    If resultData = "" Then GoTo ConversionDone
+    ApplyConversionResult resultData
+    response = RFRequest("POST", "/api/word/vba/conversion/ack/" & sessionId, "OK")
+    GoTo ConversionDone
+
+ConversionFailed:
+    failureText = Err.Description
+    If sessionId <> "" Then
+        On Error Resume Next
+        response = RFRequest("POST", "/api/word/vba/conversion/cancel/" & sessionId, "ERROR")
+        On Error GoTo 0
+    End If
+    MsgBox "Word could not finish Citation Find and Replace." & vbCrLf & failureText, _
+        vbExclamation, "ResearchFlow"
+ConversionDone:
+    If sessionId <> "" And resultData = "" Then
+        On Error Resume Next
+        response = RFRequest("POST", "/api/word/vba/conversion/cancel/" & sessionId, "CANCEL")
+        On Error GoTo 0
+    End If
+    CitationCommandRunning = False
+    Application.StatusBar = False
+End Sub
+
+Private Function EncodeUsageField(ByVal value As String) As String
+    value = Replace(value, "%", "%25")
+    value = Replace(value, vbTab, "%09")
+    value = Replace(value, vbCr, "%0D")
+    value = Replace(value, vbLf, "%0A")
+    EncodeUsageField = value
+End Function
+
+Private Function DecodeUsageField(ByVal value As String) As String
+    value = Replace(value, "%0D", vbCr)
+    value = Replace(value, "%0A", vbLf)
+    value = Replace(value, "%09", vbTab)
+    value = Replace(value, "%25", "%")
+    DecodeUsageField = value
+End Function
+
+Private Function ComparableUsageText(ByVal value As String) As String
+    value = Replace(value, ChrW(160), " ")
+    value = Replace(value, Chr$(7), "")
+    value = Replace(value, vbCr, " ")
+    value = Replace(value, vbLf, " ")
+    value = Replace(value, vbTab, " ")
+    Do While InStr(value, "  ") > 0
+        value = Replace(value, "  ", " ")
+    Loop
+    ComparableUsageText = Trim$(value)
+End Function
+
+Private Function FindUsageCitation(ByVal citationKey As String, ByVal relativeStart As Long, _
+    ByVal relativeEnd As Long, ByVal expectedText As String) As ContentControl
+    Dim citation As ContentControl, keyed As ContentControl, exactKeyed As ContentControl
+    Dim ranged As ContentControl, keyCount As Long, startMatches As Boolean
+    Dim textMatches As Boolean, documentStart As Long
+    documentStart = ActiveDocument.Content.Start
+    For Each citation In ActiveDocument.ContentControls
+        If Left$(citation.Tag, Len(CitationPrefix)) = CitationPrefix Then
+            startMatches = (Abs((citation.Range.Start - documentStart) - relativeStart) <= 1 And _
+                Abs((citation.Range.End - documentStart) - relativeEnd) <= 1)
+            textMatches = (ComparableUsageText(citation.Range.Text) = ComparableUsageText(expectedText))
+            If CitationKey(citation) = citationKey Then
+                keyCount = keyCount + 1
+                Set keyed = citation
+                If startMatches And textMatches Then Set exactKeyed = citation
+            End If
+            If startMatches And textMatches Then Set ranged = citation
+        End If
+    Next citation
+    If Not exactKeyed Is Nothing Then
+        Set FindUsageCitation = exactKeyed
+    ElseIf keyCount = 1 Then
+        Set FindUsageCitation = keyed
+    ElseIf Not ranged Is Nothing Then
+        Set FindUsageCitation = ranged
+    End If
+End Function
+
+Private Sub RemoveCitationVariableIfUnused(ByVal key As String)
+    Dim citation As ContentControl
+    If key = "" Then Exit Sub
+    For Each citation In ActiveDocument.ContentControls
+        If Left$(citation.Tag, Len(CitationPrefix)) = CitationPrefix Then
+            If CitationKey(citation) = key Then Exit Sub
+        End If
+    Next citation
+    On Error Resume Next
+    ActiveDocument.Variables(CitationVariableName(key)).Delete
+    On Error GoTo 0
+End Sub
+
+Private Function CitationUsagePayload() As String
+    Dim output As String, citation As ContentControl, paragraphText As String
+    Dim documentStart As Long, relativeStart As Long, relativeEnd As Long
+    documentStart = ActiveDocument.Content.Start
+    output = GetDocumentStyle()
+    For Each citation In ActiveDocument.ContentControls
+        If Left$(citation.Tag, Len(CitationPrefix)) = CitationPrefix Then
+            relativeStart = citation.Range.Start - documentStart
+            relativeEnd = citation.Range.End - documentStart
+            paragraphText = citation.Range.Paragraphs(1).Range.Text
+            output = output & vbLf & "U" & vbTab & _
+                EncodeUsageField(CitationKey(citation)) & vbTab & _
+                CStr(relativeStart) & vbTab & CStr(relativeEnd) & vbTab & _
+                EncodeUsageField(citation.Range.Text) & vbTab & _
+                EncodeUsageField(paragraphText) & vbTab & _
+                EncodeUsageField(LoadCitationData(citation))
+        End If
+    Next citation
+    CitationUsagePayload = output
+End Function
+
+Private Sub FocusUsageRange(ByVal response As String)
+    Dim lines() As String, relativeStart As Long, relativeEnd As Long
+    Dim expectedText As String, target As Range
+    On Error GoTo FocusFailed
+    lines = Split(Normalized(response), vbLf)
+    If UBound(lines) < 3 Then Exit Sub
+    relativeStart = CLng(lines(1))
+    relativeEnd = CLng(lines(2))
+    expectedText = lines(3)
+    Set target = ActiveDocument.Range(ActiveDocument.Content.Start + relativeStart, _
+        ActiveDocument.Content.Start + relativeEnd)
+    If Trim$(target.Text) <> Trim$(expectedText) Then
+        Application.StatusBar = "ResearchFlow: this citation changed after the usage scan. Close and reopen Citation Usage."
+        Exit Sub
+    End If
+    target.Select
+    Application.Activate
+    Application.StatusBar = "ResearchFlow: selected the live citation. Return to Citation Usage when ready."
+    Exit Sub
+FocusFailed:
+    Application.StatusBar = "ResearchFlow: Word could not select that live citation."
+End Sub
+
+Private Sub WaitForCitationUsage(ByVal sessionId As String)
+    Dim started As Single, response As String
+    Application.StatusBar = "ResearchFlow: Citation Usage is open. Use Go to citation to inspect the document."
+    started = Timer
+    Do While ElapsedSeconds(started) < 900
+        DoEvents
+        response = Normalized(RFRequest("GET", "/api/word/vba/usage/result/" & sessionId))
+        If response = "" Or response = "CANCELLED" Then Exit Do
+        If Left$(response, 6) = "RELINK" Or Left$(response, 7) = "REPLACE" Then
+            ApplyUsageRelink response, sessionId
+        ElseIf Left$(response, 5) = "FOCUS" Then
+            FocusUsageRange response
+        End If
+        Sleep 500
+    Loop
+    Application.StatusBar = False
+End Sub
+
+Private Sub ApplyUsageRelink(ByVal response As String, ByVal sessionId As String)
+    Dim lines() As String, occurrenceId As String, citationKey As String, citationData As String
+    Dim relativeStart As Long, relativeEnd As Long, expectedText As String
+    Dim citation As ContentControl, order As Object, rendered As String
+    Dim oldText As String, oldTag As String, oldData As String, oldKey As String
+    Dim tagChanged As Boolean
+    On Error GoTo RelinkFailed
+    lines = Split(Normalized(response), vbLf)
+    If UBound(lines) >= 1 Then occurrenceId = lines(1)
+    If UBound(lines) < 6 Then GoTo RelinkFailed
+    occurrenceId = lines(1)
+    citationKey = lines(2)
+    relativeStart = CLng(lines(3))
+    relativeEnd = CLng(lines(4))
+    expectedText = DecodeUsageField(lines(5))
+    citationData = DecodeUsageField(lines(6))
+    If UBound(lines) >= 7 Then rendered = DecodeUsageField(lines(7))
+    Set citation = FindUsageCitation(citationKey, relativeStart, relativeEnd, expectedText)
+    If citation Is Nothing Then GoTo CitationNotFound
+    Set order = DocumentCitationOrder()
+    If rendered = "" Then rendered = RenderCitation(citationData, order)
+    If rendered = "" Then GoTo RelinkFailed
+
+    oldText = citation.Range.Text
+    oldTag = citation.Tag
+    oldKey = CitationKey(citation)
+    oldData = LoadCitationData(citation)
+    citation.LockContents = False
+    citation.Range.Text = rendered
+    citation.Tag = CitationPrefix & NewCitationKey()
+    tagChanged = True
+    citation.Title = "ResearchFlow Citation"
+    citation.Appearance = wdContentControlBoundingBox
+    SaveCitationData citation, citationData
+    RemoveCitationVariableIfUnused oldKey
+    RFRequest "POST", "/api/word/vba/usage/applied/" & sessionId & "/" & occurrenceId, "OK"
+    Application.StatusBar = "ResearchFlow: this live citation was repaired and linked to this Library."
+    Exit Sub
+
+CitationNotFound:
+    RFRequest "POST", "/api/word/vba/usage/applied/" & sessionId & "/" & occurrenceId, "ERROR"
+    Application.StatusBar = "ResearchFlow: the citation moved or was removed; reopen Citation Usage."
+    Exit Sub
+RelinkFailed:
+    On Error Resume Next
+    If Not citation Is Nothing Then
+        citation.LockContents = False
+        If oldText <> "" Then citation.Range.Text = oldText
+        If tagChanged Then citation.Tag = oldTag
+        If oldData <> "" Then SaveCitationData citation, oldData
+    End If
+    If occurrenceId <> "" Then RFRequest "POST", "/api/word/vba/usage/applied/" & sessionId & "/" & occurrenceId, "ERROR"
+    On Error GoTo 0
+    Application.StatusBar = "ResearchFlow: this shared citation could not be relinked."
+End Sub
+
+Public Sub RFReviewCitationUsage(control As IRibbonControl)
+    Dim sessionId As String, response As String, failureText As String
+    If CitationCommandRunning Then
+        If MsgBox("A ResearchFlow Word request is already running." & vbCrLf & vbCrLf & _
+            "Cancel the active request?", vbQuestion + vbYesNo, "ResearchFlow") = vbYes Then
+            RFRequest "POST", "/api/word/vba/usage/cancel-active", "RESET"
+            RFRequest "POST", "/api/word/vba/conversion/cancel-active", "RESET"
+            RFRequest "POST", "/api/word/vba/picker/cancel-active", "RESET"
+        End If
+        Exit Sub
+    End If
+    CitationCommandRunning = True
+    On Error GoTo UsageFailed
+    Application.StatusBar = "ResearchFlow: collecting live citation usages..."
+    sessionId = RFRequest("POST", "/api/word/vba/usage/start", CitationUsagePayload())
+    If sessionId = "NONE" Then
+        MsgBox "This document has no live ResearchFlow citations yet.", _
+            vbInformation, "ResearchFlow Citation Usage"
+        sessionId = ""
+        GoTo UsageDone
+    End If
+    If sessionId = "" Then GoTo UsageDone
+    WaitForCitationUsage sessionId
+    GoTo UsageDone
+
+UsageFailed:
+    failureText = Err.Description
+    MsgBox "Word could not open Citation Usage." & vbCrLf & failureText, _
+        vbExclamation, "ResearchFlow"
+UsageDone:
+    If sessionId <> "" Then
+        On Error Resume Next
+        response = RFRequest("POST", "/api/word/vba/usage/cancel/" & sessionId, "CLOSE")
+        On Error GoTo 0
+    End If
+    CitationCommandRunning = False
+    Application.StatusBar = False
+End Sub
 
 Public Sub RFAddEditCitation(control As IRibbonControl)
     Dim citation As ContentControl, seed As String, sessionId As String
@@ -463,6 +891,7 @@ Public Sub RFAddEditCitation(control As IRibbonControl)
     citation.Appearance = wdContentControlBoundingBox
     SaveCitationData citation, resultData
     ackResponse = RFRequest("POST", "/api/word/vba/picker/ack/" & sessionId, "OK")
+    RFRefresh control
     GoTo CitationFinished
 
 CitationFailed:
@@ -494,7 +923,7 @@ End Sub
 
 Private Function BibliographyData() As String
     Dim seen As Object, citation As ContentControl, lines() As String, fields() As String
-    Dim data As String, output As String, i As Long, sourceId As String
+    Dim data As String, output As String, i As Long, sourceId As String, identityKey As String
     Set seen = CreateObject("Scripting.Dictionary")
     output = GetDocumentStyle()
     For Each citation In ActiveDocument.ContentControls
@@ -505,9 +934,10 @@ Private Function BibliographyData() As String
                 If Trim$(lines(i)) <> "" Then
                     fields = Split(lines(i), vbTab)
                     sourceId = ItemField(fields, 0)
-                    If sourceId <> "" And Not seen.Exists(sourceId) Then
-                        seen.Add sourceId, True
-                        output = output & vbLf & sourceId & vbTab & vbTab & vbTab
+                    identityKey = CitationIdentityKey(fields)
+                    If sourceId <> "" And Not seen.Exists(identityKey) Then
+                        seen.Add identityKey, True
+                        output = output & vbLf & sourceId & vbTab & vbTab & vbTab & vbTab & ItemField(fields, 4) & vbTab & ItemField(fields, 5)
                     End If
                 End If
             Next i
@@ -568,15 +998,17 @@ End Sub
 
 Public Sub RFDocumentPreferences(control As IRibbonControl)
     Dim requested As String, style As String
-    requested = InputBox("Choose Harvard, APA 7th, IEEE, or MLA 9th:", "ResearchFlow Document Preferences", GetDocumentStyle())
+    requested = InputBox("Choose Cite Them Right Harvard, Institution Harvard, Generic Harvard, APA 7th, IEEE, or MLA 9th:", "ResearchFlow Document Preferences", GetDocumentStyle())
     If requested = "" Then Exit Sub
     Select Case LCase$(Trim$(requested))
-        Case "harvard": style = "Harvard"
+        Case "cite them right", "cite them right harvard", "ctr", "harvard": style = "Cite Them Right Harvard"
+        Case "institution", "institution harvard", "institution-specific harvard": style = "Institution Harvard"
+        Case "generic", "generic harvard": style = "Generic Harvard"
         Case "apa", "apa 7", "apa 7th": style = "APA 7th"
         Case "ieee": style = "IEEE"
         Case "mla", "mla 9", "mla 9th": style = "MLA 9th"
         Case Else
-            MsgBox "Choose Harvard, APA 7th, IEEE, or MLA 9th.", vbInformation, "ResearchFlow"
+            MsgBox "Choose Cite Them Right Harvard, Institution Harvard, Generic Harvard, APA 7th, IEEE, or MLA 9th.", vbInformation, "ResearchFlow"
             Exit Sub
     End Select
     SetDocumentStyle style

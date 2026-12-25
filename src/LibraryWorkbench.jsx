@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as Icons from "lucide-react";
+import SharedIcon from "./Icon";
 import {
   creatorsToStorage,
   normalizeCreators,
   primaryCreatorFamily,
 } from "../shared/citations.js";
 
-const Icon=({name,size=15,...props})=>{const Component=Icons[name]||Icons.Circle;return <Component size={size} {...props}/>};
+const Icon=({name,size=15,...props})=><SharedIcon name={name} size={size} {...props}/>;
 const formatBytes=(value)=>{const bytes=Number(value)||0;if(bytes<1024)return `${bytes} B`;if(bytes<1024*1024)return `${(bytes/1024).toFixed(1)} KB`;return `${(bytes/1024/1024).toFixed(1)} MB`};
 const familyName=(source={})=>primaryCreatorFamily(source);
 const matches=(source,query)=>!query||`${source.title} ${source.authors} ${source.year} ${source.publication} ${source.doi||""} ${source.isbn||""} ${(source.tags||[]).join(" ")}`.toLowerCase().includes(query.toLowerCase());
@@ -29,6 +29,8 @@ export default function LibraryWorkbench({sources,projects,globalSearch,activePr
   const [tagQuery,setTagQuery]=useState("");
   const [noteDraft,setNoteDraft]=useState({title:"",body:""});
   const [relatedId,setRelatedId]=useState("");
+  const [refreshJob,setRefreshJob]=useState(null);
+  const [refreshOpen,setRefreshOpen]=useState(false);
   const fileInput=useRef(null);
 
   useEffect(()=>{if(activeProjectId)setScope(`project:${activeProjectId}`)},[activeProjectId]);
@@ -97,7 +99,48 @@ export default function LibraryWorkbench({sources,projects,globalSearch,activePr
     mutate(()=>request(`/api/sources/${selectedId}/related`,{method:"POST",body:JSON.stringify({related_id:Number(relatedId)})}),"Related source linked");
     setRelatedId("");
   };
+  const selectedSource=sources.find(source=>source.id===selectedId)||null;
+  const assignProject=(value)=>{
+    const projectId=value?Number(value):null;
+    const project=projects.find(item=>item.id===projectId);
+    mutate(
+      ()=>request(`/api/sources/${selectedId}`,{method:"PATCH",body:JSON.stringify({project:projectId})}),
+      project?`Added to ${project.name}`:"Moved to the unfiled library",
+    );
+  };
   const duplicateTarget=details?.source?.duplicateOf?sources.find(source=>source.id===details.source.duplicateOf):null;
+  useEffect(()=>{
+    if(!refreshJob?.id||refreshJob.status!=="running")return undefined;
+    let stopped=false;
+    const poll=async()=>{
+      try{
+        const next=await request(`/api/library/recalibration/${refreshJob.id}`);
+        if(stopped)return;
+        setRefreshJob(next);
+        if(next.status!=="running"){
+          await reload();
+          const summary=next.summary||{};
+          showToast(`Library refreshed · ${summary.updated||0} updated · ${summary.correctedDoi||0} DOI corrected`);
+          await loadDetails();
+        }
+      }catch(error){if(!stopped)showToast(error.message)}
+    };
+    const timer=window.setInterval(poll,900);
+    poll();
+    return()=>{stopped=true;window.clearInterval(timer)};
+  },[refreshJob?.id,refreshJob?.status]);
+  const startRefresh=async()=>{
+    if(refreshJob?.status==="running"){setRefreshOpen(true);return}
+    try{
+      const job=await request("/api/library/recalibration",{method:"POST",body:"{}"});
+      setRefreshJob(job);setRefreshOpen(true);
+    }catch(error){showToast(error.message)}
+  };
+  const cancelRefresh=async()=>{
+    if(!refreshJob?.id)return;
+    try{await request(`/api/library/recalibration/${refreshJob.id}`,{method:"DELETE"});setRefreshJob(current=>({...current,status:"cancelled"}));showToast("Library refresh cancelled")}
+    catch(error){showToast(error.message)}
+  };
   const smartItems=[
     ["all","Library","All references",sources.length],
     ["recent","Clock3","Recently added",sources.filter(source=>Date.now()-new Date(source.added||source.created_at||0).getTime()<7*86400000).length],
@@ -123,6 +166,14 @@ export default function LibraryWorkbench({sources,projects,globalSearch,activePr
         <div><b>{scope.startsWith("project:")?projects.find(project=>project.id===Number(scope.slice(8)))?.name||"Project":scope.startsWith("tag:")?scope.slice(4):smartItems.find(item=>item[0]===scope)?.[2]||"Library"}</b><span>{scoped.length} {scoped.length===1?"item":"items"}</span></div>
         <button onClick={onNewSource}><Icon name="Plus"/> New</button>
         <button onClick={onImport}><Icon name="Upload"/> Import</button>
+        <button className={refreshJob?.status==="running"?"refresh-running":""} onClick={startRefresh} title="Recheck DOI links and refresh bibliographic metadata"><Icon name="RefreshCw"/> {refreshJob?.status==="running"?"Refreshing…":"Refresh library"}</button>
+        <label className="library-project-action" title="Add or move the selected source to a project">
+          <Icon name="FolderInput"/>
+          <select disabled={!selectedId||busy} value={selectedSource?.project||""} onChange={event=>assignProject(event.target.value)}>
+            <option value="">Unfiled</option>
+            {projects.map(project=><option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
+        </label>
         <button disabled={!selectedId} onClick={()=>fileInput.current?.click()}><Icon name="Paperclip"/> Attach</button>
         <button disabled={!selectedId} onClick={()=>setInspectorTab("Notes")}><Icon name="StickyNote"/> Note</button>
         <button className="danger" disabled={!selectedId} onClick={()=>onTrash(selectedId)} title="Move selected source to trash"><Icon name="Trash2"/></button>
@@ -163,7 +214,26 @@ export default function LibraryWorkbench({sources,projects,globalSearch,activePr
         </div>
       </>}
     </aside>
+    {refreshOpen&&refreshJob?<LibraryRefreshDialog job={refreshJob} onClose={()=>setRefreshOpen(false)} onCancel={cancelRefresh}/>:null}
   </section>;
+}
+
+function LibraryRefreshDialog({job,onClose,onCancel}){
+  const summary=job.summary||{};
+  const percent=job.total?Math.round(job.processed/job.total*100):100;
+  const label={"doi-corrected":"DOI corrected",updated:"Metadata updated",confirmed:"Confirmed","needs-review":"Needs review","no-doi-found":"No DOI found","duplicate-conflict":"Duplicate conflict",failed:"Check failed"};
+  return <div className="modal-back" role="dialog" aria-modal="true" onMouseDown={onClose}>
+    <section className="library-refresh-dialog" onMouseDown={event=>event.stopPropagation()}>
+      <div className="modal-head"><div><h2>Refresh library metadata</h2><p>ResearchFlow checks DOI records against saved titles, authors, and years. Ambiguous matches are left unchanged.</p></div><button onClick={onClose} title="Close"><Icon name="X"/></button></div>
+      <div className="library-refresh-body">
+        <div className="refresh-status"><span className={job.status}><Icon name={job.status==="running"?"RefreshCw":job.status==="complete"?"CheckCircle2":"CircleAlert"} className={job.status==="running"?"spin":""}/></span><div><b>{job.status==="running"?`Checking ${Math.min(job.total,job.processed+1)} of ${job.total}`:job.status==="complete"?"Library refresh complete":job.status==="cancelled"?"Refresh cancelled":"Refresh finished with errors"}</b><small>{job.status==="running"?(job.currentTitle||"Preparing library…"):`${job.processed} records checked`}</small></div><strong>{percent}%</strong></div>
+        <progress max={Math.max(1,job.total)} value={job.processed}/>
+        <div className="refresh-summary"><span><b>{summary.correctedDoi||0}</b>DOIs corrected</span><span><b>{summary.updated||0}</b>Records updated</span><span><b>{summary.unchanged||0}</b>Confirmed</span><span><b>{summary.needsReview||0}</b>Need review</span><span><b>{summary.noDoiFound||0}</b>No DOI found</span><span><b>{summary.failed||0}</b>Unavailable</span></div>
+        {job.results?.length?<div className="refresh-results">{[...job.results].reverse().slice(0,20).map((result,index)=><div key={`${result.id||"job"}-${index}`}><Icon name={result.outcome==="doi-corrected"?"BadgeCheck":result.outcome==="failed"?"CircleAlert":"FileCheck2"}/><span><b>{result.title||"Library refresh"}</b><small>{label[result.outcome]||result.outcome}{result.doi?` · ${result.doi}`:""}{result.message?` · ${result.message}`:""}</small></span></div>)}</div>:null}
+      </div>
+      <footer className="modal-foot">{job.status==="running"?<button className="secondary" onClick={onCancel}>Cancel refresh</button>:null}<button className="primary" onClick={onClose}>{job.status==="running"?"Run in background":"Done"}</button></footer>
+    </section>
+  </div>
 }
 
 function CreatorEditor({creators,onChange}){

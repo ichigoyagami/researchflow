@@ -16,7 +16,8 @@ try {
   }
 
   if (Get-Process WINWORD -ErrorAction SilentlyContinue) {
-    throw 'Microsoft Word is open. Save your documents, close every Word window, and run the repair again.'
+    Write-InstallLog 'Microsoft Word is open. Save your documents and close every Word window before continuing.'
+    exit 10
   }
 
   $startup = Join-Path $env:APPDATA 'Microsoft\Word\STARTUP'

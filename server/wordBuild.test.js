@@ -11,6 +11,8 @@ test("ships the complete ResearchFlow Word ribbon", () => {
   const ribbon = read("word-template/ribbon.xml");
   for (const callback of [
     "RFAddEditCitation",
+    "RFConvertCitations",
+    "RFReviewCitationUsage",
     "RFAddEditBibliography",
     "RFAddAnnotation",
     "RFAddNote",
@@ -22,6 +24,8 @@ test("ships the complete ResearchFlow Word ribbon", () => {
     assert.match(ribbon, new RegExp(`onAction=\"${callback}\"`));
   for (const image of [
     "rfCitation",
+    "rfConvert",
+    "rfUsage",
     "rfBibliography",
     "rfAnnotation",
     "rfNote",
@@ -33,6 +37,30 @@ test("ships the complete ResearchFlow Word ribbon", () => {
     assert.match(ribbon, new RegExp(`image=\"${image}\"`));
 });
 
+test("Word citation Find and Replace is reviewable and creates live fields", () => {
+  const ribbon = read("word-template/ribbon.xml");
+  const vba = read("word-template/ResearchFlow.bas");
+  const server = read("server/index.js");
+  const reviewer = read("src/WordCitationConverter.jsx");
+  assert.match(ribbon, /label="Citation Find\/Replace"/);
+  assert.match(vba, /Public Sub RFConvertCitations/);
+  assert.match(vba, /MaskedDocumentText/);
+  assert.match(vba, /RangeContainsResearchFlowControl/);
+  assert.match(vba, /ContentControls\.Add\(wdContentControlRichText/);
+  assert.match(vba, /\/api\/word\/vba\/conversion\/start/);
+  assert.match(server, /\/api\/word\/vba\/conversion\/result/);
+  assert.match(server, /\/api\/desktop\/word-conversion/);
+  assert.match(reviewer, /Tag full matches/);
+  assert.match(reviewer, /Tag full \+ semi/);
+  assert.match(reviewer, /Tag all resolved/);
+  assert.match(reviewer, /Replace this citation/);
+  assert.match(reviewer, /Replace all tagged/);
+  assert.match(reviewer, /Find in document/);
+  assert.match(vba, /FocusConversionRange/);
+  assert.match(server, /\/api\/desktop\/word-conversion\/:id\/focus/);
+  assert.match(reviewer, /No reliable match/);
+});
+
 test("upgrade keeps the profile by default and confirms destructive cleanup", () => {
   const installer = read("installer/word-template.nsh");
   assert.match(installer, /MB_DEFBUTTON1/);
@@ -42,11 +70,13 @@ test("upgrade keeps the profile by default and confirms destructive cleanup", ()
   assert.match(installer, /RMDir \/r \"\$APPDATA\\ResearchFlow\"/);
 });
 
-test("package and installer output use version 3.5.3", () => {
+test("package and installer output use version 3.8.9", () => {
   const packageJson = JSON.parse(read("package.json"));
-  assert.equal(packageJson.version, "3.5.3");
+  const builder = read("Build-ResearchFlow.bat");
+  assert.equal(packageJson.version, "3.8.9");
   assert.equal(packageJson.author, "Rifat.Echo");
-  assert.match(read("Build-ResearchFlow.bat"), /ResearchFlow-Setup-3\.5\.3\.exe/);
+  assert.match(builder, /set "RF_VERSION=3\.8\.9"/);
+  assert.match(builder, /ResearchFlow-Setup-%RF_VERSION%\.exe/);
 });
 
 test("Word uses the authenticated desktop connector without requiring a URL handler",()=>{
@@ -60,7 +90,7 @@ test("Word uses the authenticated desktop connector without requiring a URL hand
   assert.match(vba,/\/api\/word\/focus/);
   assert.match(server,/app\.get\("\/api\/word\/ping"/);
   assert.match(server,/app\.post\("\/api\/word\/focus"/);
-  assert.match(desktop,/startServer\(8787,connectorToken,focusMainWindow\)/);
+  assert.match(desktop,/startServer\(8787,connectorToken,focusMainWindow,secureKeyStore\)/);
   assert.match(desktop,/setAlwaysOnTop\(true\)/);
   assert.match(vba,/AppActivate\(taskId\)/);
   assert.match(vba,/CitationCommandRunning/);
@@ -77,6 +107,16 @@ test("Word uses the authenticated desktop connector without requiring a URL hand
   assert.match(vba,/Sleep 500/);
   assert.doesNotMatch(vba,/Sleep 700/);
   assert.match(installer,/WriteRegStr HKCU "Software\\ResearchFlow" "InstallPath"/);
+});
+
+test("Word bibliography and IEEE order deduplicate by portable work identity",()=>{
+  const vba=read("word-template/ResearchFlow.bas");
+  const server=read("server/index.js");
+  assert.match(vba,/CitationIdentityKey/);
+  assert.match(vba,/seen\.Exists\(identityKey\)/);
+  assert.match(vba,/order\(identityKey\)/);
+  assert.match(server,/bibliographyEntries\(resolution\.renderItems/);
+  assert.match(server,/__RF_CONTEXT__/);
 });
 
 test("NSIS keeps the proven install hook structure and safe profile choice",()=>{

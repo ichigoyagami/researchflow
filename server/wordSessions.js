@@ -1,6 +1,15 @@
 import crypto from "node:crypto";
+import {
+  CITATION_STYLE_OPTIONS,
+  DEFAULT_CITATION_STYLE,
+  normalizeCitationStyle,
+} from "../shared/citations.js";
+import {
+  sourceDocumentIdentityToken,
+  sourcePortableKey,
+} from "./portableCitations.js";
 
-const STYLES = new Set(["Harvard", "APA 7th", "IEEE", "MLA 9th"]);
+const STYLES = new Set(CITATION_STYLE_OPTIONS);
 const SESSION_LIFETIME_MS = 15 * 60 * 1000;
 const DELIVERED_LIFETIME_MS = 30 * 1000;
 const sessions = new Map();
@@ -29,7 +38,8 @@ const clean = (value, limit = 180) =>
     .slice(0, limit);
 
 export function normalizeWordStyle(value) {
-  return STYLES.has(value) ? value : "Harvard";
+  const normalized = normalizeCitationStyle(value);
+  return STYLES.has(normalized) ? normalized : DEFAULT_CITATION_STYLE;
 }
 
 export function parseWordCitationData(value) {
@@ -41,8 +51,22 @@ export function parseWordCitationData(value) {
   const items = [];
   for (const line of lines) {
     if (!line.trim()) continue;
-    const [rawId, locator = "", prefix = "", suffix = "", rawNumber = ""] =
-      line.split("\t");
+    const fields = line.split("\t");
+    const [rawId, locator = "", prefix = "", suffix = ""] = fields;
+    const fifth = clean(fields[4], 12_000);
+    const sixth = clean(fields[5], 12_000);
+    const seventh = clean(fields[6], 12_000);
+    const numbered = /^\d+$/.test(fifth);
+    const portableKey = clean(
+      numbered
+        ? (/^(?:doi|isbn|key|fp|rfid):/i.test(sixth) ? sixth : "")
+        : (/^(?:doi|isbn|key|fp|rfid):/i.test(fifth) ? fifth : ""),
+      180,
+    );
+    const identityToken = numbered
+      ? (/^rf3:/i.test(seventh) ? seventh : "")
+      : (/^rf3:/i.test(sixth) ? sixth : "");
+    const rawNumber = numbered ? fifth : "";
     const id = Number(rawId);
     if (!Number.isInteger(id) || id < 1 || seen.has(id)) continue;
     seen.add(id);
@@ -52,6 +76,8 @@ export function parseWordCitationData(value) {
       prefix: clean(prefix),
       suffix: clean(suffix),
       number: Math.max(1, Number(rawNumber) || items.length + 1),
+      portableKey,
+      identityToken,
     });
     if (items.length === 50) break;
   }
@@ -61,11 +87,17 @@ export function parseWordCitationData(value) {
 export function serializeWordCitationData(style, items) {
   const lines = [normalizeWordStyle(style)];
   for (const item of items) {
-    lines.push(
-      [item.id, clean(item.locator), clean(item.prefix), clean(item.suffix)].join(
-        "\t",
-      ),
-    );
+    const fields = [
+      item.id,
+      clean(item.locator),
+      clean(item.prefix),
+      clean(item.suffix),
+    ];
+    if (item.portableKey || item.identityToken) {
+      fields.push(clean(item.portableKey, 180));
+    }
+    if (item.identityToken) fields.push(clean(item.identityToken, 12_000));
+    lines.push(fields.join("\t"));
   }
   return lines.join("\n");
 }
@@ -82,10 +114,11 @@ function removeExpiredSessions() {
 
 export function createWordPickerSession(seed = "") {
   removeExpiredSessions();
-  for (const session of sessions.values()) {
+  for (const [id, session] of sessions) {
     if (["pending", "complete", "delivered"].includes(session.status)) {
       session.status = "cancelled";
       record("superseded", session);
+      sessions.delete(id);
     }
   }
   const parsed = parseWordCitationData(seed);
@@ -139,12 +172,13 @@ export function wordSessionDiagnostics() {
     status: session.status,
     editing: session.editing,
     itemCount: session.items.length,
+    approximateBytes: Buffer.byteLength(JSON.stringify(session), "utf8"),
     createdAt: session.createdAt,
     expiresAt: new Date(session.expiresAt).toISOString(),
   }));
 }
 
-export function completeWordPickerSession(id, payload, allowedSourceIds) {
+export function completeWordPickerSession(id, payload, allowedSources) {
   removeExpiredSessions();
   const session = sessions.get(id);
   if (!session || session.status !== "pending") return null;
@@ -152,9 +186,14 @@ export function completeWordPickerSession(id, payload, allowedSourceIds) {
   const items = [];
   for (const raw of Array.isArray(payload?.items) ? payload.items : []) {
     const sourceId = Number(raw.id);
+    const source = allowedSources instanceof Map
+      ? allowedSources.get(sourceId)
+      : allowedSources?.has(sourceId)
+        ? { id: sourceId }
+        : null;
     if (
       !Number.isInteger(sourceId) ||
-      !allowedSourceIds.has(sourceId) ||
+      !source ||
       seen.has(sourceId)
     )
       continue;
@@ -164,6 +203,8 @@ export function completeWordPickerSession(id, payload, allowedSourceIds) {
       locator: clean(raw.locator),
       prefix: clean(raw.prefix),
       suffix: clean(raw.suffix),
+      portableKey: sourcePortableKey(source),
+      identityToken: sourceDocumentIdentityToken(source),
     });
     if (items.length === 50) break;
   }
@@ -185,6 +226,7 @@ export function cancelWordPickerSession(id) {
     return false;
   session.status = "cancelled";
   record("cancelled", session);
+  sessions.delete(id);
   return true;
 }
 

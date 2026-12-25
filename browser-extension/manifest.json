@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "ResearchFlow Browser Connector",
-  "version": "3.5.3",
+  "version": "3.8.9",
   "description": "Save scholarly web pages and their structured metadata to the local ResearchFlow library.",
   "permissions": ["activeTab", "storage", "tabs", "scripting"],
   "host_permissions": [

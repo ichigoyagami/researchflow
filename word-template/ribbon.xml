@@ -5,6 +5,8 @@
       <tab id="ResearchFlowTab" label="ResearchFlow">
         <group id="ResearchFlowInsert" label="Citations">
           <button id="RFAddEditCitation" label="Add/Edit Citation" size="large" image="rfCitation" onAction="RFAddEditCitation" screentip="Add or edit a ResearchFlow citation" supertip="Open your complete ResearchFlow library, select one or more saved references, and add page locators." keytip="C"/>
+          <button id="RFConvertCitations" label="Citation Find/Replace" size="large" image="rfConvert" onAction="RFConvertCitations" screentip="Find and replace plain-text citations" supertip="Scan this document, review full, semi, partial, and unmatched library candidates, then replace one citation or a checked batch with live ResearchFlow citations." keytip="F"/>
+          <button id="RFReviewCitationUsage" label="Citation Usage" size="large" image="rfUsage" onAction="RFReviewCitationUsage" screentip="Review citations used in this document" supertip="See every live ResearchFlow citation, go to its exact Word location, inspect the surrounding claim, and assess source relevance." keytip="U"/>
           <button id="RFAddEditBibliography" label="Add/Edit Bibliography" size="large" image="rfBibliography" onAction="RFAddEditBibliography" screentip="Add or update the bibliography" supertip="Generate the reference list from every live ResearchFlow citation used in this document." keytip="B"/>
           <button id="RFAddAnnotation" label="Add Annotation" size="large" image="rfAnnotation" onAction="RFAddAnnotation" screentip="Annotate selected text" keytip="A"/>
           <button id="RFAddNote" label="Add Note" size="large" image="rfNote" onAction="RFAddNote" screentip="Insert a Word footnote" keytip="N"/>

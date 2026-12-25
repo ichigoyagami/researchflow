@@ -26,6 +26,8 @@ CUSTOM_UI = "customUI/customUI14.xml"
 CUSTOM_UI_RELS = "customUI/_rels/customUI14.xml.rels"
 ICONS = {
     "rfCitation": "citation.png",
+    "rfConvert": "convert.png",
+    "rfUsage": "usage.png",
     "rfBibliography": "bibliography.png",
     "rfAnnotation": "annotation.png",
     "rfNote": "note.png",
@@ -166,6 +168,8 @@ def validate() -> None:
         ribbon = archive.read(CUSTOM_UI).decode("utf-8")
         for callback in (
             "RFAddEditCitation",
+            "RFConvertCitations",
+            "RFReviewCitationUsage",
             "RFAddEditBibliography",
             "RFAddAnnotation",
             "RFAddNote",
@@ -188,6 +192,8 @@ def validate() -> None:
         source = document.get_module("ResearchFlow")
         for procedure in (
             "RFAddEditCitation",
+            "RFConvertCitations",
+            "RFReviewCitationUsage",
             "RFAddEditBibliography",
             "RFAddAnnotation",
             "RFAddNote",

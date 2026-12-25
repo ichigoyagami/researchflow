@@ -1,3 +1,5 @@
+import { doiResolverUrl, normalizeDoi } from "./doi.js";
+
 const ORGANISATION_RE = /\b(?:university|department|ministry|organisation|organization|committee|council|institute|association|agency|government|company|corporation|inc\.?|ltd\.?|group|office|centre|center|society|service|team)\b/i;
 const PARTICLES = new Set([
   "al",
@@ -146,19 +148,51 @@ const joinNames = (names, conjunction = "and") => {
   return `${names.slice(0, -1).join(", ")} ${conjunction} ${names.at(-1)}`;
 };
 
-export function harvardReferenceAuthors(source = {}) {
-  return joinNames(
-    normalizeCreators(source.creators, source.authors).map(referenceName),
-  );
+export const DEFAULT_CITATION_STYLE = "Cite Them Right Harvard";
+export const CITATION_STYLE_OPTIONS = [
+  "Cite Them Right Harvard",
+  "Institution Harvard",
+  "Generic Harvard",
+  "APA 7th",
+  "MLA 9th",
+  "IEEE",
+];
+
+const HARVARD_STYLES = new Set([
+  "Cite Them Right Harvard",
+  "Institution Harvard",
+  "Generic Harvard",
+]);
+
+export function normalizeCitationStyle(style = DEFAULT_CITATION_STYLE) {
+  const value = clean(style);
+  if (!value) return DEFAULT_CITATION_STYLE;
+  if (value === "Harvard") return "Generic Harvard";
+  return CITATION_STYLE_OPTIONS.includes(value) ? value : DEFAULT_CITATION_STYLE;
 }
 
-export function inTextAuthors(source = {}, style = "Harvard") {
+export function isHarvardStyle(style = DEFAULT_CITATION_STYLE) {
+  return HARVARD_STYLES.has(normalizeCitationStyle(style));
+}
+
+export function harvardReferenceAuthors(source = {}, style = "Generic Harvard") {
+  const normalizedStyle = normalizeCitationStyle(style);
+  const names = normalizeCreators(source.creators, source.authors).map(referenceName);
+  if (normalizedStyle === "Cite Them Right Harvard" && names.length >= 4)
+    return `${names[0]} et al.`;
+  return joinNames(names);
+}
+
+export function inTextAuthors(source = {}, style = DEFAULT_CITATION_STYLE) {
+  const normalizedStyle = normalizeCitationStyle(style);
   const creators = normalizeCreators(source.creators, source.authors);
   if (!creators.length) return "Anon";
   const families = creators.map((creator) => creator.literal || creator.family || "Anon");
   if (families.length === 1) return families[0];
   if (families.length === 2)
-    return `${families[0]} ${style === "APA 7th" ? "&" : "and"} ${families[1]}`;
+    return `${families[0]} ${normalizedStyle === "APA 7th" ? "&" : "and"} ${families[1]}`;
+  if (normalizedStyle === "Cite Them Right Harvard" && families.length === 3)
+    return `${families[0]}, ${families[1]} and ${families[2]}`;
   return `${families[0]} et al.`;
 }
 
@@ -179,18 +213,23 @@ const dateParts = (value = "") => {
   }).format(date);
 };
 
-const onlineDetails = (source = {}) => {
-  const link = source.doi
-    ? `https://doi.org/${String(source.doi).replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, "")}`
-    : clean(source.url);
+const onlineDetails = (source = {}, style = "Generic Harvard") => {
+  const normalizedStyle = normalizeCitationStyle(style);
+  const link = doiResolverUrl(source.doi) || clean(source.url);
   if (!link) return "";
   const accessed = dateParts(source.accessed);
+  if (normalizedStyle === "Cite Them Right Harvard") {
+    if (doiResolverUrl(source.doi)) return `Available at: ${link}`;
+    return `Available at: ${link}${accessed ? ` (Accessed: ${accessed})` : ""}`;
+  }
+  if (normalizedStyle === "Institution Harvard")
+    return `Available from: ${link}${accessed ? ` [Accessed ${accessed}]` : ""}`;
   return `[Online].${accessed ? ` [Accessed ${accessed}].` : ""} Available from: ${link}`;
 };
 
 const pages = (value = "") => {
   const cleanPages = clean(value).replace(/^pp?\.\s*/i, "");
-  return cleanPages ? `${pageLabel(cleanPages)}${cleanPages}` : "";
+  return cleanPages ? `${pageLabel(cleanPages)} ${cleanPages}` : "";
 };
 
 const ending = (parts) =>
@@ -202,11 +241,73 @@ const ending = (parts) =>
     .replace(/\.{2,}/g, ".")
     .trim();
 
-export function formatReference(source = {}, style = "Harvard") {
+const sourceKey = (source = {}) =>
+  sourceIdentityKeys(source)[0] ||
+  `fallback:${fingerprintPart(source.title)}|${fingerprintPart(primaryCreatorFamily(source))}|${clean(source.year)}`;
+
+const yearSuffixLetters = (index) => {
+  let value = index + 1;
+  let output = "";
+  while (value > 0) {
+    value -= 1;
+    output = String.fromCharCode(97 + (value % 26)) + output;
+    value = Math.floor(value / 26);
+  }
+  return output;
+};
+
+export function citationYearSuffixes(sources = [], style = DEFAULT_CITATION_STYLE) {
+  const normalizedStyle = normalizeCitationStyle(style);
+  const suffixes = new Map();
+  if (!isHarvardStyle(normalizedStyle)) return suffixes;
+  const groups = new Map();
+  for (const source of deduplicateSources(sources)) {
+    const groupKey = `${fingerprintPart(inTextAuthors(source, normalizedStyle))}|${fingerprintPart(yearForCitation(source))}`;
+    const group = groups.get(groupKey) || [];
+    group.push(source);
+    groups.set(groupKey, group);
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue;
+    [...group]
+      .sort((left, right) =>
+        fingerprintPart(left.title || left.original).localeCompare(
+          fingerprintPart(right.title || right.original),
+        ),
+      )
+      .forEach((source, index) => suffixes.set(sourceKey(source), yearSuffixLetters(index)));
+  }
+  return suffixes;
+}
+
+const displayedYear = (source, suffixes, reference = false) => {
+  const base = reference ? yearForReference(source) : yearForCitation(source);
+  return `${base}${suffixes.get(sourceKey(source)) || ""}`;
+};
+
+const normaliseEdition = (value = "") => {
+  const edition = clean(value).replace(/\s*(?:ed\.?|edition|edn\.?)$/i, "");
+  if (!edition) return "";
+  if (/^\d+$/.test(edition)) {
+    const number = Number(edition);
+    const mod100 = number % 100;
+    const suffix = mod100 >= 11 && mod100 <= 13 ? "th" : number % 10 === 1 ? "st" : number % 10 === 2 ? "nd" : number % 10 === 3 ? "rd" : "th";
+    return `${number}${suffix} edn`;
+  }
+  return edition;
+};
+
+export function formatReference(
+  source = {},
+  style = DEFAULT_CITATION_STYLE,
+  contextSources = [source],
+) {
+  const normalizedStyle = normalizeCitationStyle(style);
+  const suffixes = citationYearSuffixes(contextSources, normalizedStyle);
   const title = withoutTrailingPunctuation(source.title || source.original || "Untitled");
   const publication = withoutTrailingPunctuation(source.publication);
   const publisher = withoutTrailingPunctuation(source.publisher);
-  const year = yearForReference(source);
+  const year = displayedYear(source, suffixes, true);
   const volumeIssue = source.volume
     ? `${clean(source.volume)}${source.issue ? `(${clean(source.issue)})` : ""}`
     : source.issue
@@ -216,11 +317,11 @@ export function formatReference(source = {}, style = "Harvard") {
   const articleNumber = clean(source.articleNumber || embeddedArticleNumber);
   const pagePart = articleNumber ? "" : pages(source.pages);
   const articlePart = articleNumber ? `article no: ${articleNumber} [no pagination]` : "";
-  const online = onlineDetails(source);
+  const online = onlineDetails(source, normalizedStyle);
   const type = clean(source.type).toLowerCase();
   const creators = normalizeCreators(source.creators, source.authors);
 
-  if (style === "APA 7th") {
+  if (normalizedStyle === "APA 7th") {
     const names = creators.map(referenceName);
     const author = joinNames(names, "&");
     return ending([
@@ -230,7 +331,7 @@ export function formatReference(source = {}, style = "Harvard") {
       online ? online.replace("[Online]. ", "") : "",
     ]);
   }
-  if (style === "IEEE") {
+  if (normalizedStyle === "IEEE") {
     const author = creatorsToDisplay(creators, source.authors) || "Anon";
     return ending([
       `${author}, “${title},”`,
@@ -238,10 +339,10 @@ export function formatReference(source = {}, style = "Harvard") {
       volumeIssue ? `${volumeIssue},` : "",
       articlePart ? `${articlePart},` : pagePart ? `${pagePart},` : "",
       `${year}.`,
-      online ? `[Online]. Available: ${source.doi ? `https://doi.org/${source.doi}` : source.url}` : "",
+      online ? `[Online]. Available: ${doiResolverUrl(source.doi) || source.url}` : "",
     ]);
   }
-  if (style === "MLA 9th") {
+  if (normalizedStyle === "MLA 9th") {
     const author = creators.length
       ? creatorsToDisplay(creators, source.authors)
       : "Anon";
@@ -255,7 +356,96 @@ export function formatReference(source = {}, style = "Harvard") {
     ]);
   }
 
-  const author = harvardReferenceAuthors(source);
+  const author = harvardReferenceAuthors(source, normalizedStyle);
+  if (normalizedStyle === "Cite Them Right Harvard") {
+    const yearPart = `(${year}).`;
+    const access = online ? `${online}.` : "";
+    const edition = normaliseEdition(source.edition);
+    if (/book/.test(type) && !/chapter/.test(type))
+      return ending([
+        `${author} ${yearPart}`,
+        `${title}.`,
+        edition ? `${edition}.` : "",
+        source.place && publisher
+          ? `${clean(source.place)}: ${publisher}.`
+          : publisher
+            ? `${publisher}.`
+            : "",
+        access,
+      ]);
+    if (/web|page|website/.test(type))
+      return ending([`${author} ${yearPart}`, `${title}.`, access]);
+    if (/chapter/.test(type))
+      return ending([
+        `${author} ${yearPart}`,
+        `'${title}',`,
+        publication ? `in ${publication}.` : "",
+        edition ? `${edition}.` : "",
+        source.place && publisher
+          ? `${clean(source.place)}: ${publisher},`
+          : publisher
+            ? `${publisher},`
+            : "",
+        pagePart ? `${pagePart}.` : "",
+        access,
+      ]);
+    if (/thesis|dissertation/.test(type))
+      return ending([
+        `${author} ${yearPart}`,
+        `${title}.`,
+        source.genre ? `${clean(source.genre)}.` : "Thesis.",
+        publisher ? `${publisher}.` : publication ? `${publication}.` : "",
+        access,
+      ]);
+    if (/report/.test(type))
+      return ending([
+        `${author} ${yearPart}`,
+        `${title}.`,
+        source.place && publisher
+          ? `${clean(source.place)}: ${publisher}.`
+          : publisher
+            ? `${publisher}.`
+            : "",
+        access,
+      ]);
+    return ending([
+      `${author} ${yearPart}`,
+      `'${title}',`,
+      publication
+        ? `${publication}${volumeIssue || articlePart || pagePart ? "," : "."}`
+        : "",
+      volumeIssue
+        ? `${volumeIssue}${articlePart ? `, ${articlePart}` : pagePart ? `, ${pagePart}` : ""}.`
+        : articlePart
+          ? `${articlePart}.`
+          : pagePart
+            ? `${pagePart}.`
+            : "",
+      access,
+    ]);
+  }
+  if (normalizedStyle === "Institution Harvard") {
+    const yearPart = `(${year}).`;
+    if (/book/.test(type) && !/chapter/.test(type))
+      return ending([
+        `${author} ${yearPart}`,
+        `${title}.`,
+        source.edition ? `${clean(source.edition)} ed.` : "",
+        source.place && publisher ? `${clean(source.place)}: ${publisher}.` : publisher ? `${publisher}.` : "",
+        online,
+      ]);
+    if (/web|page|website/.test(type))
+      return ending([`${author} ${yearPart}`, `${title}.`, online]);
+    return ending([
+      `${author} ${yearPart}`,
+      `'${title}',`,
+      publication
+        ? `${publication}${volumeIssue || articlePart || pagePart ? "," : "."}`
+        : "",
+      volumeIssue ? `${volumeIssue}${articlePart ? `, ${articlePart}` : pagePart ? `, ${pagePart}` : ""}.` : articlePart ? `${articlePart}.` : pagePart ? `${pagePart}.` : "",
+      online,
+    ]);
+  }
   if (/book/.test(type) && !/chapter/.test(type))
     return ending([
       `${author} ${year}.`,
@@ -275,9 +465,20 @@ export function formatReference(source = {}, style = "Harvard") {
   ]);
 }
 
-export function formatCitation(sources = [], items = [], style = "Harvard") {
+export function formatCitation(
+  sources = [],
+  items = [],
+  style = DEFAULT_CITATION_STYLE,
+  options = {},
+) {
+  const normalizedStyle = normalizeCitationStyle(style);
+  const contextSources = deduplicateSources([
+    ...sources,
+    ...(Array.isArray(options.contextSources) ? options.contextSources : []),
+  ]);
+  const suffixes = citationYearSuffixes(contextSources, normalizedStyle);
   const entries = sources.map((source, index) => ({ source, item: items[index] || {}, index }));
-  if (style === "Harvard")
+  if (isHarvardStyle(normalizedStyle))
     entries.sort((left, right) => {
       const leftYear = Number.parseInt(left.source.year, 10);
       const rightYear = Number.parseInt(right.source.year, 10);
@@ -291,10 +492,90 @@ export function formatCitation(sources = [], items = [], style = "Harvard") {
     const locatorText = locator ? `${pageLabel(locator)} ${locator}` : "";
     const prefix = clean(item.prefix);
     const suffix = clean(item.suffix);
-    if (style === "IEEE")
+    if (normalizedStyle === "IEEE")
       return `${prefix ? `${prefix} ` : ""}[${item.number || index + 1}${locatorText ? `, ${locatorText}` : ""}]${suffix ? ` ${suffix}` : ""}`;
-    const core = `${inTextAuthors(source, style)}, ${yearForCitation(source)}${locatorText ? `, ${locatorText}` : ""}`;
+    const core = `${inTextAuthors(source, normalizedStyle)}, ${displayedYear(source, suffixes)}${locatorText ? `, ${locatorText}` : ""}`;
     return `${prefix ? `${prefix} ` : ""}${core}${suffix ? `, ${suffix}` : ""}`;
   });
-  return style === "IEEE" ? pieces.join(" ") : `(${pieces.join("; ")})`;
+  return normalizedStyle === "IEEE" ? pieces.join(" ") : `(${pieces.join("; ")})`;
+}
+
+const fingerprintPart = (value = "") =>
+  clean(value)
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+
+export function sourceIdentityKeys(source = {}) {
+  const keys = [];
+  const doi = normalizeDoi(source.doi);
+  if (doi) keys.push(`doi:${doi}`);
+  const isbn = String(source.isbn || "").toLowerCase().replace(/[^0-9x]/g, "");
+  if (isbn.length >= 10) keys.push(`isbn:${isbn}`);
+  const globalId = clean(source.globalId || source.global_id).toLowerCase();
+  if (globalId) keys.push(`global:${globalId}`);
+  const title = fingerprintPart(source.title || source.original);
+  const creator = fingerprintPart(primaryCreatorFamily(source));
+  const year = String(source.year || "").match(/(?:18|19|20)\d{2}/)?.[0] || "";
+  if (title.length >= 8 && creator && year) keys.push(`work:${title}|${creator}|${year}`);
+  if (source.id != null) keys.push(`local:${source.id}`);
+  return keys;
+}
+
+const sourceCompleteness = (source = {}) => [
+  source.title,
+  source.authors || source.creators?.length,
+  source.year,
+  source.publication,
+  normalizeDoi(source.doi),
+  source.volume,
+  source.issue,
+  source.pages || source.articleNumber,
+  source.publisher,
+  source.abstract,
+].filter(Boolean).length;
+
+export function deduplicateSources(sources = []) {
+  const groups = [];
+  const keyToGroup = new Map();
+  for (const source of Array.isArray(sources) ? sources : []) {
+    const keys = sourceIdentityKeys(source);
+    const groupIndex = keys.map((key) => keyToGroup.get(key)).find((value) => value !== undefined);
+    if (groupIndex === undefined) {
+      const index = groups.length;
+      groups.push(source);
+      keys.forEach((key) => keyToGroup.set(key, index));
+      continue;
+    }
+    if (sourceCompleteness(source) > sourceCompleteness(groups[groupIndex])) groups[groupIndex] = source;
+    keys.forEach((key) => keyToGroup.set(key, groupIndex));
+    sourceIdentityKeys(groups[groupIndex]).forEach((key) => keyToGroup.set(key, groupIndex));
+  }
+  return groups;
+}
+
+export function bibliographyEntries(
+  sources = [],
+  style = DEFAULT_CITATION_STYLE,
+) {
+  const normalizedStyle = normalizeCitationStyle(style);
+  const unique = deduplicateSources(sources);
+  if (normalizedStyle !== "IEEE")
+    unique.sort(
+      (left, right) =>
+        primaryCreatorFamily(left).localeCompare(primaryCreatorFamily(right)) ||
+        yearForCitation(left).localeCompare(yearForCitation(right)) ||
+        clean(left.title || left.original).localeCompare(
+          clean(right.title || right.original),
+        ),
+    );
+  return unique.map((source, index) => ({
+    source,
+    text:
+      normalizedStyle === "IEEE"
+        ? `[${index + 1}] ${formatReference(source, normalizedStyle, unique)}`
+        : formatReference(source, normalizedStyle, unique),
+  }));
 }

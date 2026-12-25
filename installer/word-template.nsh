@@ -29,11 +29,15 @@
   WriteRegStr HKCU "Software\ResearchFlow" "InstallPath" "$INSTDIR\ResearchFlow.exe"
 
   DetailPrint "Installing the ResearchFlow Word template..."
+  installResearchFlowWordTemplate:
   nsExec::ExecToStack /TIMEOUT=10000 'powershell.exe -NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "$INSTDIR\resources\word-template\Install-WordTemplate.ps1"'
   Pop $0
   Pop $1
   ${If} $0 == "timeout"
     DetailPrint "Word template copy timed out. The desktop installation will continue."
+  ${ElseIf} $0 == 10
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION|MB_DEFBUTTON1 "Microsoft Word is open.$\r$\n$\r$\nSave your documents, close every Word window, then choose Retry so ResearchFlow can install the Word extension automatically." /SD IDCANCEL IDRETRY installResearchFlowWordTemplate
+    DetailPrint "Word integration was not copied because Microsoft Word remained open."
   ${ElseIf} $0 != 0
     DetailPrint "The desktop app was installed, but Word integration needs repair."
     DetailPrint "$1"

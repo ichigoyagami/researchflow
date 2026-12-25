@@ -1,14 +1,23 @@
-import React, { useEffect, useMemo, useState } from "react";
-import * as Icons from "lucide-react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
+import SharedIcon from "./Icon";
 import { nav } from "./data";
 import ImportReferences from "./ImportReferences";
 import LibraryWorkbench from "./LibraryWorkbench";
 import WordCitationPicker from "./WordCitationPicker";
-import { formatReference, primaryCreatorFamily } from "../shared/citations.js";
+import WordCitationConverter from "./WordCitationConverter";
+import WordCitationUsage from "./WordCitationUsage";
+import SoundnessReview from "./SoundnessReview";
+import {
+  bibliographyEntries,
+  CITATION_STYLE_OPTIONS,
+  DEFAULT_CITATION_STYLE,
+  formatReference,
+  primaryCreatorFamily,
+} from "../shared/citations.js";
+import { doiResolverUrl } from "../shared/doi.js";
 
 const I = ({ name, size = 18, ...p }) => {
-  const C = Icons[name] || Icons.Circle;
-  return <C size={size} {...p} />;
+  return <SharedIcon name={name} size={size} {...p} />;
 };
 const Avatar = () => <div className="avatar">RZ</div>;
 const Badge = ({ children, tone = "" }) => (
@@ -31,14 +40,20 @@ function App() {
     [activeProjectId, setActiveProjectId] = useState(null),
     [libraryTab, setLibraryTab] = useState("All sources"),
     [wordPicker, setWordPicker] = useState(null),
+    [wordConversion, setWordConversion] = useState(null),
+    [wordUsage, setWordUsage] = useState(null),
     [wordConnectorOpen, setWordConnectorOpen] = useState(false),
     [browserConnectorOpen, setBrowserConnectorOpen] = useState(false),
     [browserPairing, setBrowserPairing] = useState(null),
     [projectEditorOpen, setProjectEditorOpen] = useState(false),
+    [profileBusy, setProfileBusy] = useState(false),
+    [profileImportResult, setProfileImportResult] = useState(null),
     [diagnosticsOpen, setDiagnosticsOpen] = useState(false),
     [settings, setSettings] = useState({
       developerMode: false,
       browserDefaultProjectId: null,
+      openAIConfigured: false,
+      relevanceModel: "gpt-5.6-terra",
       appVersion: "",
     }),
     [wordStatus, setWordStatus] = useState({
@@ -46,12 +61,18 @@ function App() {
       wordConnected: false,
       lastSeenAt: null,
       session: null,
+      conversion: null,
+      usage: null,
     }),
     [loading, setLoading] = useState(true),
     [error, setError] = useState("");
+  const lastReloadAt = useRef(0);
+  const wordStatusRevision = useRef("");
+  const toastTimer = useRef(null);
   const showToast = (m) => {
     setToast(m);
-    setTimeout(() => setToast(""), 2400);
+    if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    toastTimer.current = window.setTimeout(() => setToast(""), 2400);
   };
   const request = async (url, options = {}) => {
     const response = await fetch(url, {
@@ -80,6 +101,7 @@ function App() {
       setTrash(state.trash);
       setNotes(state.notes);
       if (state.settings) setSettings(state.settings);
+      lastReloadAt.current = Date.now();
       setError("");
     } catch (e) {
       setError(e.message);
@@ -89,6 +111,9 @@ function App() {
   };
   useEffect(() => {
     reload();
+    return () => {
+      if (toastTimer.current) window.clearTimeout(toastTimer.current);
+    };
   }, []);
   useEffect(() => {
     localStorage.setItem("researchflow-developer-mode", settings.developerMode ? "1" : "0");
@@ -118,23 +143,37 @@ function App() {
     };
   }, [page]);
   useEffect(() => {
-    const refreshAfterExternalCapture = () => reload();
+    const refreshAfterExternalCapture = () => {
+      if (Date.now() - lastReloadAt.current >= 5000) reload();
+    };
     window.addEventListener("focus", refreshAfterExternalCapture);
     return () => window.removeEventListener("focus", refreshAfterExternalCapture);
   }, []);
   useEffect(() => {
     let stopped = false;
     let timer;
+    let activeController;
     const poll = async () => {
-      let nextDelay = 1800;
+      let nextDelay = 5000;
       try {
-        const response = await fetch("/api/desktop/word-status", {
+        activeController = new AbortController();
+        const revision = wordStatusRevision.current;
+        const route = revision
+          ? `/api/desktop/word-status?revision=${encodeURIComponent(revision)}`
+          : "/api/desktop/word-status";
+        const response = await fetch(route, {
           cache: "no-store",
+          signal: activeController.signal,
         });
         if (response.ok) {
           const data = await response.json();
-          nextDelay = data.session ? 1200 : 1800;
-          if (!stopped) {
+          wordStatusRevision.current = data.revision || wordStatusRevision.current;
+          if (data.unchanged) {
+            nextDelay = data.wordConnected ? 2200 : 5000;
+          } else {
+            nextDelay = data.session || data.conversion || data.usage ? 2200 : 5000;
+          }
+          if (!stopped && !data.unchanged) {
             setWordStatus((current) =>
               JSON.stringify(current) === JSON.stringify(data) ? current : data,
             );
@@ -145,15 +184,27 @@ function App() {
                   ? current
                   : data.session,
             );
+            setWordConversion((current) =>
+              JSON.stringify(current) === JSON.stringify(data.conversion)
+                ? current
+                : data.conversion,
+            );
+            setWordUsage((current) =>
+              JSON.stringify(current) === JSON.stringify(data.usage)
+                ? current
+                : data.usage,
+            );
           }
         }
       } catch {}
+      activeController = null;
       if (!stopped) timer = setTimeout(poll, nextDelay);
     };
     poll();
     return () => {
       stopped = true;
       clearTimeout(timer);
+      activeController?.abort();
     };
   }, []);
   const refreshWordConnection = async (notify = true) => {
@@ -163,10 +214,13 @@ function App() {
       });
       if (!response.ok) throw new Error("Could not read the Word connector");
       const data = await response.json();
+      wordStatusRevision.current = data.revision || "";
       setWordStatus(data);
       setWordPicker((current) =>
         !data.session && current?.desktopOnly ? current : data.session,
       );
+      setWordConversion(data.conversion || null);
+      setWordUsage(data.usage || null);
       if (notify)
         showToast(
           data.wordConnected
@@ -205,7 +259,7 @@ function App() {
     setWordPicker((current) =>
       current || {
         id: `desktop-preview-${Date.now()}`,
-        style: "Harvard",
+        style: DEFAULT_CITATION_STYLE,
         items: [],
         editing: false,
         status: "preview",
@@ -213,6 +267,38 @@ function App() {
         createdAt: new Date().toISOString(),
       },
     );
+  };
+  const cancelWordConversion = async () => {
+    if (!wordConversion) return;
+    let notice = "Word citation conversion cancelled";
+    try {
+      await request(
+        `/api/desktop/word-conversion/${wordConversion.id}/cancel`,
+        { method: "POST", body: JSON.stringify({}) },
+      );
+    } catch {
+      notice = "The Word conversion request had already ended";
+    } finally {
+      setWordConversion(null);
+      await refreshWordConnection(false);
+      showToast(notice);
+    }
+  };
+  const cancelWordUsage = async () => {
+    if (!wordUsage) return;
+    let notice = "Citation usage review closed";
+    try {
+      await request(`/api/desktop/word-usage/${wordUsage.id}/cancel`, {
+        method: "POST",
+        body: JSON.stringify({}),
+      });
+    } catch {
+      notice = "The citation usage review had already ended";
+    } finally {
+      setWordUsage(null);
+      await refreshWordConnection(false);
+      showToast(notice);
+    }
   };
   const startBrowserPairing = async () => {
     try {
@@ -318,6 +404,23 @@ function App() {
       showToast(e.message);
     }
   };
+  const permanentlyDelete = async (id) => {
+    const source = trash.find((item) => item.id === id);
+    if (
+      !source ||
+      !window.confirm(
+        `Permanently delete “${source.title}” from Trash? This removes its attached files and cannot be undone.`,
+      )
+    )
+      return;
+    try {
+      await request(`/api/sources/${id}/permanent`, { method: "DELETE" });
+      setTrash((current) => current.filter((item) => item.id !== id));
+      showToast("Source permanently deleted");
+    } catch (error) {
+      showToast(error.message);
+    }
+  };
   const handleAddSource = async (s) => {
     try {
       const prepared = {
@@ -356,6 +459,24 @@ function App() {
       throw e;
     }
   };
+  const createProjectForImport = async (draft) => {
+    try {
+      const project = await request("/api/projects", {
+        method: "POST",
+        body: JSON.stringify({
+          ...draft,
+          name: draft.name.trim(),
+        }),
+      });
+      setProjectList((prev) => [project, ...prev]);
+      setActiveProjectId(project.id);
+      showToast(`${project.name} created for this import`);
+      return project;
+    } catch (e) {
+      showToast(e.message);
+      throw e;
+    }
+  };
   const handleDeleteProject = async (id) => {
     const target = projectList.find((p) => p.id === id);
     if (
@@ -375,6 +496,38 @@ function App() {
       showToast(`${target.name} deleted`);
     } catch (e) {
       showToast(e.message);
+    }
+  };
+  const exportProjectProfile = (projectId = null) => {
+    const url = projectId
+      ? `/api/project-profiles/export?scope=project&projectId=${encodeURIComponent(projectId)}`
+      : "/api/project-profiles/export?scope=all";
+    const link = document.createElement("a");
+    link.href = url;
+    link.style.display = "none";
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    showToast(projectId ? "Preparing project profile" : "Preparing complete Library profile");
+  };
+  const importProjectProfile = async (file) => {
+    if (!file) return;
+    setProfileBusy(true);
+    try {
+      const form = new FormData();
+      form.append("file", file);
+      const report = await request("/api/project-profiles/import", {
+        method: "POST",
+        body: form,
+      });
+      await reload();
+      if (report.selectedProjectId) setActiveProjectId(report.selectedProjectId);
+      setProfileImportResult(report);
+      showToast("ResearchFlow profile imported");
+    } catch (profileError) {
+      showToast(profileError.message);
+    } finally {
+      setProfileBusy(false);
     }
   };
   const handleSelectProject = (id) => {
@@ -406,19 +559,34 @@ function App() {
       setPage("My Library");
     } else setPage(n);
   };
-  const handleImportSave = async (items) => {
+  const handleImportSave = async (items, options = {}) => {
     try {
       const prepared = items.map((x) => ({
         ...x,
-        project: activeProjectId ?? x.project ?? null,
+        project: Object.prototype.hasOwnProperty.call(x, "project")
+          ? x.project
+          : activeProjectId ?? null,
       }));
-      const saved = await request("/api/sources/bulk", {
+      const outcome = await request("/api/sources/bulk", {
         method: "POST",
-        body: JSON.stringify({ items: prepared }),
+        body: JSON.stringify({
+          items: prepared,
+          preserveCollections: Boolean(options.preserveCollections),
+          destinationMode: options.destinationMode || null,
+        }),
       });
-      setSources((prev) => [...saved, ...prev]);
+      const saved = Array.isArray(outcome?.sources) ? outcome.sources : [];
+      if (saved.length) setSources((prev) => [...saved, ...prev]);
       await reload();
-      showToast(`${saved.length} references saved permanently`);
+      const summary = outcome?.summary || {
+        added: saved.length,
+        duplicates: 0,
+        failed: 0,
+      };
+      showToast(
+        `${summary.added} added · ${summary.duplicates} duplicates · ${summary.failed} failed`,
+      );
+      return outcome;
     } catch (e) {
       showToast(e.message);
       throw e;
@@ -607,7 +775,13 @@ function App() {
               showToast={showToast}
             />
           ) : page === "Import References" ? (
-            <ImportReferences existing={sources} onSave={handleImportSave} />
+            <ImportReferences
+              existing={[...sources, ...trash]}
+              projects={projectList}
+              defaultProjectId={activeProjectId}
+              onSave={handleImportSave}
+              onCreateProject={createProjectForImport}
+            />
           ) : page === "Projects" ? (
             <Projects
               projects={projectList}
@@ -616,13 +790,34 @@ function App() {
               onDelete={handleDeleteProject}
               onCreate={handleCreateProject}
               onSelectProject={handleSelectProject}
+              onExport={exportProjectProfile}
+              onImport={importProjectProfile}
+              profileBusy={profileBusy}
             />
           ) : page === "Literature Review" ? (
             <Review sources={sources} showToast={showToast} />
+          ) : page === "Soundness Review" ? (
+            <SoundnessReview
+              sources={sources}
+              projects={projectList}
+              request={request}
+              showToast={showToast}
+              openAIConfigured={settings.openAIConfigured}
+              onLibraryChanged={reload}
+              onOpenSettings={() => setPage("Settings")}
+              onSettingsChanged={setSettings}
+              onOpenSource={(source) => {
+                if (source) setSelected(source);
+              }}
+            />
           ) : page === "Citations" ? (
-            <Citations sources={sources} showToast={showToast} />
+            <Citations sources={sources} showToast={showToast} request={request} />
           ) : page === "Trash" ? (
-            <Trash items={trash} restore={restore} />
+            <Trash
+              items={trash}
+              restore={restore}
+              permanentlyDelete={permanentlyDelete}
+            />
           ) : page === "Notes" ? (
             <Notes
               notes={notes}
@@ -637,6 +832,9 @@ function App() {
             <SettingsPage
               settings={settings}
               onChange={updateSettings}
+              request={request}
+              onSettingsSaved={setSettings}
+              showToast={showToast}
               onOpenDiagnostics={() => setDiagnosticsOpen(true)}
             />
           ) : (
@@ -661,13 +859,38 @@ function App() {
           }}
         />
       )}
+      {wordConversion && !loading && (
+        <WordCitationConverter
+          key={wordConversion.id}
+          session={wordConversion}
+          sources={sources}
+          request={request}
+          onSuccess={showToast}
+          onDismiss={cancelWordConversion}
+          onClose={() => setWordConversion(null)}
+        />
+      )}
+      {wordUsage && !loading && (
+        <WordCitationUsage
+          key={wordUsage.id}
+          session={wordUsage}
+          sources={sources}
+          request={request}
+          onSuccess={showToast}
+          onDismiss={cancelWordUsage}
+        />
+      )}
       {wordConnectorOpen && (
         <WordConnectorPanel
           status={wordStatus}
           session={wordPicker}
+          conversion={wordConversion}
+          usage={wordUsage}
           onRefresh={() => refreshWordConnection(true)}
           onOpenPicker={openCitationWindow}
           onCancel={cancelActiveWordPicker}
+          onCancelConversion={cancelWordConversion}
+          onCancelUsage={cancelWordUsage}
           onClose={() => setWordConnectorOpen(false)}
         />
       )}
@@ -687,6 +910,17 @@ function App() {
           onClose={() => setProjectEditorOpen(false)}
           suggestedColor={["#6558d9", "#dc7654", "#2f8e7d"][projectList.length % 3]}
           suggestedIcon={["✦", "◈", "◇"][projectList.length % 3]}
+        />
+      )}
+      {profileImportResult && (
+        <ProfileImportResult
+          report={profileImportResult}
+          onClose={() => setProfileImportResult(null)}
+          onOpenProject={() => {
+            if (profileImportResult.selectedProjectId)
+              handleOpenProject(profileImportResult.selectedProjectId);
+            setProfileImportResult(null);
+          }}
         />
       )}
       {diagnosticsOpen && (
@@ -709,9 +943,13 @@ function App() {
 function WordConnectorPanel({
   status,
   session,
+  conversion,
+  usage,
   onRefresh,
   onOpenPicker,
   onCancel,
+  onCancelConversion,
+  onCancelUsage,
   onClose,
 }) {
   const lastSeen = status.lastSeenAt
@@ -775,7 +1013,13 @@ function WordConnectorPanel({
           <div>
             <span>ACTIVE REQUEST</span>
             <b>
-              {session
+              {usage
+                ? "Reviewing live citation usage"
+                : conversion
+                ? conversion.status === "complete"
+                  ? "Finishing citation replacements"
+                  : "Reviewing document citations"
+                : session
                 ? session.desktopOnly
                   ? "Citation library preview"
                   : session.status === "complete" || session.status === "delivered"
@@ -786,7 +1030,13 @@ function WordConnectorPanel({
                 : "No active citation request"}
             </b>
             <p>
-              {session
+              {usage
+                ? `${usage.occurrences?.length || 0} live citation occurrence${usage.occurrences?.length === 1 ? "" : "s"} can be opened at the exact Word location and checked for relevance.`
+                : conversion
+                ? conversion.status === "complete"
+                  ? "Approved replacements were sent. Word is converting them into live ResearchFlow citations."
+                  : `${conversion.summary?.total || conversion.candidates?.length || 0} plain-text citation candidates are ready for full, semi, partial, or manual matching.`
+                : session
                 ? session.desktopOnly
                   ? "Opened directly from ResearchFlow. Search your library and copy a formatted citation."
                   : session.status === "complete" || session.status === "delivered"
@@ -795,10 +1045,20 @@ function WordConnectorPanel({
                 : "Open the citation library here, or start Add/Edit Citation in Word to insert at the cursor."}
             </p>
           </div>
-          <button className="primary" onClick={onOpenPicker}>
+          <button className="primary" onClick={onOpenPicker} disabled={Boolean(conversion || usage)}>
             <I name="PanelTopOpen" />
             Open citation window
           </button>
+          {conversion && (
+            <button className="secondary" onClick={onCancelConversion}>
+              <I name="XCircle" /> Cancel citation conversion
+            </button>
+          )}
+          {usage && (
+            <button className="secondary" onClick={onCancelUsage}>
+              <I name="XCircle" /> Close citation usage
+            </button>
+          )}
           {session && (
             <button className="secondary" onClick={onCancel}>
               <I name="XCircle" />
@@ -814,6 +1074,8 @@ function WordConnectorPanel({
             <li><span>2</span>Select saved library references here.</li>
             <li><span>3</span>ResearchFlow inserts a live, reusable citation.</li>
             <li><span>4</span>Add/Edit Bibliography reads those live citations.</li>
+            <li><span>5</span>Convert Citations upgrades existing author-year text.</li>
+            <li><span>6</span>Citation Usage locates every live citation and checks its relevance.</li>
           </ol>
         </section>
 
@@ -896,7 +1158,32 @@ function BrowserConnectorPanel({ pairing, projects, defaultProjectId, onPair, on
   );
 }
 
-function SettingsPage({ settings, onChange, onOpenDiagnostics }) {
+function SettingsPage({
+  settings,
+  onChange,
+  request,
+  onSettingsSaved,
+  showToast,
+  onOpenDiagnostics,
+}) {
+  const [apiKey, setApiKey] = useState("");
+  const [savingKey, setSavingKey] = useState(false);
+  const saveOpenAIKey = async (remove = false) => {
+    setSavingKey(true);
+    try {
+      const saved = await request("/api/settings/openai", {
+        method: "POST",
+        body: JSON.stringify(remove ? { remove: true } : { apiKey }),
+      });
+      onSettingsSaved(saved);
+      setApiKey("");
+      showToast(remove ? "OpenAI key removed" : "OpenAI key saved securely");
+    } catch (keyError) {
+      showToast(keyError.message);
+    } finally {
+      setSavingKey(false);
+    }
+  };
   return (
     <section className="settings-page">
       <PageTitle
@@ -923,6 +1210,60 @@ function SettingsPage({ settings, onChange, onOpenDiagnostics }) {
             <I name="ScrollText" /> Open diagnostic log
           </button>
           <small>Critical startup and crash events are retained even when verbose developer logging is off. Tokens and passwords are redacted.</small>
+        </article>
+        <article className="settings-card relevance-settings-card">
+          <div className="settings-card-icon"><I name="Sparkles" /></div>
+          <div>
+            <h3>Citation relevance assessment</h3>
+            <p>
+              Citation Usage can compare the surrounding claim or your research
+              question with saved evidence, abstracts, and source metadata.
+            </p>
+          </div>
+          <div className="settings-callout">
+            <b>
+              {settings.openAIConfigured
+                ? `OpenAI configured · ${settings.relevanceModel}`
+                : "Local comparison is active"}
+            </b>
+            <span>
+              Without a key, ResearchFlow shows a transparent word-overlap score.
+              With a key, it uses structured OpenAI assessment and sends only the
+              claim plus the selected source metadata, abstract, and saved evidence.
+            </span>
+          </div>
+          <label className="openai-key-field">
+            <span>OpenAI API key</span>
+            <input
+              type="password"
+              value={apiKey}
+              autoComplete="off"
+              placeholder={settings.openAIConfigured ? "Replace saved key" : "sk-…"}
+              onChange={(event) => setApiKey(event.target.value)}
+            />
+          </label>
+          <div className="settings-key-actions">
+            <button
+              className="primary"
+              disabled={savingKey || !apiKey.trim()}
+              onClick={() => saveOpenAIKey(false)}
+            >
+              <I name="KeyRound" /> Save key
+            </button>
+            {settings.openAIConfigured && (
+              <button
+                className="secondary"
+                disabled={savingKey}
+                onClick={() => saveOpenAIKey(true)}
+              >
+                Remove key
+              </button>
+            )}
+          </div>
+          <small>
+            The installed desktop app encrypts this key with the operating system;
+            it is never returned to the interface or stored in the ResearchFlow database.
+          </small>
         </article>
         <article className="settings-card">
           <div className="settings-card-icon green"><I name="Puzzle" /></div>
@@ -1025,6 +1366,8 @@ function DiagnosticsWindow({ request, onClose, showToast }) {
           <span className={data?.system?.developerMode?"online":""}><i/>{data?.system?.developerMode?"Developer logging on":"Critical events only"}</span>
           <span>Word sessions: {data?.context?.word?.sessions?.length || 0}</span>
           <span>Sources: {data?.context?.records?.sources ?? "–"}</span>
+          <span>Memory: {data?.system?.memory?.rssMb ?? "–"} MB</span>
+          <span>Event-loop p99: {data?.system?.eventLoopDelayMs?.p99 ?? "–"} ms</span>
           <span>Events: {data?.entries?.length || 0}</span>
         </div>
         <div className="diagnostics-toolbar">
@@ -1535,9 +1878,9 @@ function Reader({ source, onBack, showToast, request, onNoteSaved }) {
           className="secondary"
           onClick={async () => {
             await navigator.clipboard.writeText(
-              formatReference(source, "Harvard"),
+              formatReference(source, DEFAULT_CITATION_STYLE),
             );
-            showToast("Citation copied in Harvard style");
+            showToast("Citation copied in Cite Them Right Harvard style");
           }}
         >
           <I name="Quote" /> Cite
@@ -1586,7 +1929,7 @@ function Reader({ source, onBack, showToast, request, onNoteSaved }) {
             <div className="source-record-links">
               {source.doi && (
                 <a
-                  href={`https://doi.org/${source.doi}`}
+                  href={doiResolverUrl(source.doi)}
                   target="_blank"
                   rel="noreferrer"
                 >
@@ -1950,18 +2293,63 @@ function AddSource({ close, add }) {
   );
 }
 
-function Projects({ projects, onOpen, onDelete, onCreate, onSelectProject }) {
+function Projects({
+  projects,
+  onOpen,
+  onDelete,
+  onCreate,
+  onSelectProject,
+  onExport,
+  onImport,
+  profileBusy,
+}) {
+  const profileInput = useRef(null);
   return (
     <>
       <PageTitle
         title="Projects"
-        sub="Keep every question, source and task together"
+        sub="Keep every question, source and task together, or move a complete workspace between ResearchFlow users"
         actions={
-          <button className="primary" onClick={onCreate}>
-            <I name="Plus" /> New project
-          </button>
+          <>
+            <input
+              ref={profileInput}
+              className="profile-file-input"
+              type="file"
+              accept=".rfprofile,application/vnd.researchflow.profile+zip"
+              onChange={(event) => {
+                const file = event.target.files?.[0];
+                event.target.value = "";
+                if (file) onImport(file);
+              }}
+            />
+            <button
+              className="secondary"
+              onClick={() => profileInput.current?.click()}
+              disabled={profileBusy}
+            >
+              {profileBusy ? <I name="LoaderCircle" className="spin" /> : <I name="Upload" />}
+              {profileBusy ? "Importing…" : "Import profile"}
+            </button>
+            <button className="secondary" onClick={() => onExport(null)}>
+              <I name="DatabaseBackup" /> Export Library profile
+            </button>
+            <button className="primary" onClick={onCreate}>
+              <I name="Plus" /> New project
+            </button>
+          </>
         }
       />
+      <div className="profile-info-banner">
+        <I name="FileArchive" />
+        <div>
+          <b>Portable ResearchFlow profiles</b>
+          <span>
+            A .rfprofile keeps project details, sources, citation identities,
+            notes, evidence, related sources and attachments together. Trash,
+            API keys and connector tokens are never included.
+          </span>
+        </div>
+      </div>
       {projects.length ? (
         <div className="project-grid">
           {projects.map((p) => (
@@ -1976,6 +2364,12 @@ function Projects({ projects, onOpen, onDelete, onCreate, onSelectProject }) {
                     title="Select project"
                   >
                     <I name="MoreHorizontal" />
+                  </button>
+                  <button
+                    onClick={() => onExport(p.id)}
+                    title={`Export ${p.name} as a portable profile`}
+                  >
+                    <I name="Download" />
                   </button>
                   <button onClick={() => onDelete(p.id)} title="Delete project">
                     <I name="Trash2" />
@@ -2019,6 +2413,64 @@ function Projects({ projects, onOpen, onDelete, onCreate, onSelectProject }) {
         />
       )}
     </>
+  );
+}
+
+function ProfileImportResult({ report, onClose, onOpenProject }) {
+  const summary = [
+    ["Projects created", report.projectsCreated],
+    ["Projects matched", report.projectsMatched],
+    ["Sources added", report.sourcesAdded],
+    ["Existing sources reused", report.sourcesReused],
+    ["Notes added", report.notesAdded],
+    ["Attachments added", report.attachmentsAdded],
+    ["Relations restored", report.relationsAdded],
+  ];
+  const cautions = [
+    report.sourcesInTrash
+      ? `${report.sourcesInTrash} matching source${report.sourcesInTrash === 1 ? " is" : "s are"} in Trash and was not imported.`
+      : "",
+    report.projectConflicts
+      ? `${report.projectConflicts} existing source${report.projectConflicts === 1 ? " belongs" : "s belong"} to another local project and was not moved.`
+      : "",
+    ...(report.warnings || []),
+  ].filter(Boolean);
+  return (
+    <div className="modal-back" role="dialog" aria-modal="true" onMouseDown={onClose}>
+      <section
+        className="profile-import-result"
+        onMouseDown={(event) => event.stopPropagation()}
+      >
+        <header>
+          <span><I name="BadgeCheck" /></span>
+          <div>
+            <h2>Profile import complete</h2>
+            <p>{report.profileName}</p>
+          </div>
+          <button onClick={onClose} title="Close"><I name="X" /></button>
+        </header>
+        <div className="profile-import-summary">
+          {summary.map(([label, value]) => (
+            <div key={label}><b>{Number(value) || 0}</b><span>{label}</span></div>
+          ))}
+        </div>
+        {cautions.length > 0 && (
+          <div className="profile-import-warnings">
+            <b><I name="TriangleAlert" /> Import notes</b>
+            {cautions.slice(0, 12).map((warning, index) => <p key={`${warning}-${index}`}>{warning}</p>)}
+            {cautions.length > 12 && <p>And {cautions.length - 12} more import notes.</p>}
+          </div>
+        )}
+        <footer>
+          <button className="secondary" onClick={onClose}>Close</button>
+          {report.selectedProjectId && (
+            <button className="primary" onClick={onOpenProject}>
+              Open imported project <I name="ArrowRight" />
+            </button>
+          )}
+        </footer>
+      </section>
+    </div>
   );
 }
 function Review({ sources, showToast }) {
@@ -2105,11 +2557,12 @@ function Review({ sources, showToast }) {
     </>
   );
 }
-function Citations({ sources, showToast }) {
-  const [style, setStyle] = useState("Harvard");
-  const format = (source) => formatReference(source, style);
-  const bibliography = sources.map(format).join("\n\n");
-  const incomplete = sources.filter(
+function Citations({ sources, showToast, request }) {
+  const [style, setStyle] = useState(DEFAULT_CITATION_STYLE);
+  const entries = useMemo(() => bibliographyEntries(sources, style), [sources, style]);
+  const bibliographySources = entries.map(({ source }) => source);
+  const bibliography = entries.map(({ text }) => text).join("\n\n");
+  const incomplete = bibliographySources.filter(
     (s) => !s.title || !s.authors || !s.year,
   ).length;
   const copy = async () => {
@@ -2125,6 +2578,26 @@ function Citations({ sources, showToast }) {
     a.click();
     URL.revokeObjectURL(a.href);
     showToast("Bibliography exported");
+  };
+  const downloadZoteroRdf = async () => {
+    try {
+      const response = await fetch("/api/references/export", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items: bibliographySources, format: "rdf", style }),
+      });
+      if (!response.ok) throw new Error("The Zotero RDF export could not be created");
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "researchflow-library.rdf";
+      link.click();
+      URL.revokeObjectURL(url);
+      showToast("Zotero RDF library exported");
+    } catch (exportError) {
+      showToast(exportError.message);
+    }
   };
   return (
     <>
@@ -2142,16 +2615,16 @@ function Citations({ sources, showToast }) {
           <label>
             Citation style
             <select value={style} onChange={(e) => setStyle(e.target.value)}>
-              <option>Harvard</option>
-              <option>APA 7th</option>
-              <option>MLA 9th</option>
-              <option>Chicago</option>
-              <option>IEEE</option>
+              {CITATION_STYLE_OPTIONS.map((option) => (
+                <option key={option} value={option}>
+                  {option === DEFAULT_CITATION_STYLE ? `${option} (default)` : option}
+                </option>
+              ))}
             </select>
           </label>
           <div className="selected-list">
-            <b>Saved sources ({sources.length})</b>
-            {sources.map((s) => (
+            <b>Unique saved sources ({bibliographySources.length})</b>
+            {bibliographySources.map((s) => (
               <div key={s.id}>
                 <I name="GripVertical" />
                 <span>{s.title}</span>
@@ -2161,20 +2634,27 @@ function Citations({ sources, showToast }) {
           <button
             className="primary full"
             onClick={copy}
-            disabled={!sources.length}
+            disabled={!bibliographySources.length}
           >
             <I name="Copy" /> Copy bibliography
+          </button>
+          <button
+            className="secondary full"
+            onClick={downloadZoteroRdf}
+            disabled={!bibliographySources.length}
+          >
+            <I name="DatabaseBackup" /> Export Zotero RDF
           </button>
         </section>
         <section className="card bibliography">
           <div>
             <Badge>{style.toUpperCase()}</Badge>
-            <button onClick={download} disabled={!sources.length}>
+            <button onClick={download} disabled={!bibliographySources.length}>
               <I name="Download" /> Export
             </button>
           </div>
           <h2>Bibliography</h2>
-          {sources.map((s) => (
+          {bibliographySources.map((s) => (
             <p key={s.id}>{format(s)}</p>
           ))}
           {incomplete > 0 && (
@@ -2194,12 +2674,12 @@ function Citations({ sources, showToast }) {
     </>
   );
 }
-function Trash({ items, restore }) {
+function Trash({ items, restore, permanentlyDelete }) {
   return (
     <>
       <PageTitle
         title="Trash"
-        sub="Items are kept for 30 days before permanent deletion"
+        sub="Restore an item or delete it permanently"
       />
       {items.length ? (
         <div className="card trash-list">
@@ -2210,9 +2690,14 @@ function Trash({ items, restore }) {
                 <b>{s.title}</b>
                 <small>{s.authors}</small>
               </span>
-              <button className="secondary" onClick={() => restore(s.id)}>
-                <I name="RotateCcw" /> Restore
-              </button>
+              <div className="trash-actions">
+                <button className="secondary" onClick={() => restore(s.id)}>
+                  <I name="RotateCcw" /> Restore
+                </button>
+                <button className="danger" onClick={() => permanentlyDelete(s.id)}>
+                  <I name="Trash2" /> Delete permanently
+                </button>
+              </div>
             </div>
           ))}
         </div>

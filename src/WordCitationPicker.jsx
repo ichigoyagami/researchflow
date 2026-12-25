@@ -1,10 +1,13 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import * as Icons from "lucide-react";
-import { primaryCreatorFamily } from "../shared/citations.js";
+import SharedIcon from "./Icon";
+import {
+  CITATION_STYLE_OPTIONS,
+  DEFAULT_CITATION_STYLE,
+  primaryCreatorFamily,
+} from "../shared/citations.js";
 
 const Icon = ({ name, size = 17, ...props }) => {
-  const Component = Icons[name] || Icons.Circle;
-  return <Component size={size} {...props} />;
+  return <SharedIcon name={name} size={size} {...props} />;
 };
 
 const familyName = (source = {}) => primaryCreatorFamily(source);
@@ -30,7 +33,7 @@ export default function WordCitationPicker({
   const [query, setQuery] = useState("");
   const [scope, setScope] = useState("all");
   const [sort, setSort] = useState("recent");
-  const [style, setStyle] = useState(session.style || "Harvard");
+  const [style, setStyle] = useState(session.style || DEFAULT_CITATION_STYLE);
   const [selected, setSelected] = useState(() =>
     (session.items || [])
       .filter((item) => sources.some((source) => source.id === item.id))
@@ -390,10 +393,11 @@ export default function WordCitationPicker({
           <label>
             Citation style
             <select value={style} onChange={(event) => setStyle(event.target.value)}>
-              <option>Harvard</option>
-              <option>APA 7th</option>
-              <option>IEEE</option>
-              <option>MLA 9th</option>
+              {CITATION_STYLE_OPTIONS.map((option) => (
+                <option key={option} value={option}>
+                  {option === DEFAULT_CITATION_STYLE ? `${option} (default)` : option}
+                </option>
+              ))}
             </select>
           </label>
           <button

@@ -6,6 +6,7 @@ export const nav=[
  ['Reading','BookOpen'],
  ['Notes','NotebookPen'],
  ['Literature Review','Table2'],
+ ['Soundness Review','ScanSearch'],
  ['Citations','Quote'],
  ['Recently Added','Clock3'],
  ['Favourites','Star'],

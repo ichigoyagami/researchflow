@@ -12,6 +12,7 @@ import {
   pendingWordPickerSession,
   serializeWordCitationData,
   visibleWordPickerSession,
+  wordSessionDiagnostics,
 } from "./wordSessions.js";
 
 test("parses and sanitizes live citation data", () => {
@@ -57,6 +58,7 @@ test("cancels a Word picker session", () => {
   assert.equal(cancelWordPickerSession(session.id), true);
   assert.equal(activeWordPickerSession(), null);
   assert.equal(consumeWordPickerSession(session.id), "CANCELLED");
+  assert.equal(wordSessionDiagnostics().length, 0);
 });
 
 test("a new Word request cancels an abandoned picker session", () => {
@@ -77,7 +79,7 @@ test("two Word citations complete back-to-back without restarting the app", () =
       new Set([2, 7]),
     ),
   );
-  assert.equal(consumeWordPickerSession(first.id), "COMPLETE\nHarvard\n2\t11\t\t");
+  assert.equal(consumeWordPickerSession(first.id), "COMPLETE\nGeneric Harvard\n2\t11\t\t");
   assert.equal(acknowledgeWordPickerSession(first.id), true);
 
   const second = createWordPickerSession("APA 7th");

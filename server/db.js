@@ -1,8 +1,11 @@
 import Database from "better-sqlite3";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { creatorsToStorage, normalizeCreators } from "../shared/citations.js";
+import { normalizeDoi } from "../shared/doi.js";
+import { sourceGlobalId } from "./portableCitations.js";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const dataDir =
@@ -27,6 +30,7 @@ db.pragma("foreign_keys = ON");
 db.exec(`
 CREATE TABLE IF NOT EXISTS projects (
  id INTEGER PRIMARY KEY AUTOINCREMENT,
+ global_id TEXT NOT NULL DEFAULT '',
  name TEXT NOT NULL,
  description TEXT NOT NULL DEFAULT '',
  icon TEXT NOT NULL DEFAULT '✦',
@@ -72,6 +76,7 @@ CREATE TABLE IF NOT EXISTS sources (
  place TEXT NOT NULL DEFAULT '',
  article_number TEXT NOT NULL DEFAULT '',
  citation_key TEXT NOT NULL DEFAULT '',
+ global_id TEXT NOT NULL DEFAULT '',
  deleted_at TEXT,
  created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
  updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
@@ -107,6 +112,13 @@ CREATE TABLE IF NOT EXISTS source_relations (
 CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY,value TEXT NOT NULL);
 `);
 
+const projectColumns=new Set(db.prepare("PRAGMA table_info(projects)").all().map(column=>column.name));
+if(!projectColumns.has("global_id"))db.exec("ALTER TABLE projects ADD COLUMN global_id TEXT NOT NULL DEFAULT ''");
+const missingProjectGlobalIds=db.prepare("SELECT id FROM projects WHERE global_id IS NULL OR global_id='' ").all();
+const saveProjectGlobalId=db.prepare("UPDATE projects SET global_id=? WHERE id=?");
+for(const project of missingProjectGlobalIds)saveProjectGlobalId.run(`rfp:${crypto.randomUUID()}`,project.id);
+db.exec("CREATE UNIQUE INDEX IF NOT EXISTS project_global_id_unique ON projects(global_id) WHERE global_id <> ''");
+
 const sourceColumns=new Set(db.prepare("PRAGMA table_info(sources)").all().map(column=>column.name));
 for(const [name,definition] of Object.entries({
  publisher:"TEXT NOT NULL DEFAULT ''",
@@ -124,8 +136,18 @@ for(const [name,definition] of Object.entries({
  issn:"TEXT NOT NULL DEFAULT ''",
  place:"TEXT NOT NULL DEFAULT ''",
  article_number:"TEXT NOT NULL DEFAULT ''",
+ global_id:"TEXT NOT NULL DEFAULT ''",
 })){
  if(!sourceColumns.has(name))db.exec(`ALTER TABLE sources ADD COLUMN ${name} ${definition}`);
+}
+
+const missingGlobalIds = db
+  .prepare("SELECT * FROM sources WHERE global_id IS NULL OR global_id='' ")
+  .all();
+const saveGlobalId = db.prepare("UPDATE sources SET global_id=? WHERE id=?");
+for (const source of missingGlobalIds) {
+  const globalId = sourceGlobalId(source);
+  if (globalId) saveGlobalId.run(globalId, source.id);
 }
 
 const parseArray = (value) => {
@@ -147,6 +169,7 @@ const parse = (row) =>
         creators: normalizeCreators(parseArray(row.creators), row.authors),
         complete: row.metadata_complete,
         citationKey: row.citation_key || "",
+        globalId: row.global_id || sourceGlobalId(row),
         shortTitle: row.short_title || "",
         articleNumber: row.article_number || "",
         favorite: Boolean(row.favorite),
@@ -162,7 +185,11 @@ export function projectRows() {
     .prepare(
       `SELECT p.*,COUNT(s.id) sources FROM projects p LEFT JOIN sources s ON s.project_id=p.id AND s.deleted_at IS NULL GROUP BY p.id ORDER BY p.updated_at DESC`,
     )
-    .all();
+    .all()
+    .map((project)=>({
+      ...project,
+      globalId:project.global_id,
+    }));
 }
 export function sourceRows({ trash = false } = {}) {
   const rows=db
@@ -179,7 +206,8 @@ export function sourceRows({ trash = false } = {}) {
   const seen=new Map();
   for(const row of [...rows].reverse()){
     const title=String(row.title||"").toLowerCase().replace(/[^a-z0-9]+/g," ").trim();
-    const keys=[row.doi&&`doi:${String(row.doi).toLowerCase()}`,row.isbn&&`isbn:${String(row.isbn).replace(/[^0-9x]/gi,"")}`,title.length>12&&`title:${title}`].filter(Boolean);
+    const canonicalDoi=normalizeDoi(row.doi);
+    const keys=[canonicalDoi&&`doi:${canonicalDoi}`,row.isbn&&`isbn:${String(row.isbn).replace(/[^0-9x]/gi,"")}`,title.length>12&&`title:${title}`].filter(Boolean);
     row.duplicateOf=keys.map(key=>seen.get(key)).find(Boolean)||null;
     const canonicalId=row.duplicateOf||row.id;
     keys.forEach(key=>{if(!seen.has(key))seen.set(key,canonicalId)});
@@ -198,7 +226,7 @@ export function insertSource(s) {
   const authors = creatorsToStorage(creators, s.authors);
   const info = db
     .prepare(
-      `INSERT INTO sources(project_id,title,authors,creators,year,date,type,publication,status,progress,rating,doi,isbn,url,abstract,tags,evidence,verification_notes,metadata_source,original_reference,metadata_complete,favorite,publisher,volume,issue,pages,edition,language,accessed,short_title,issn,place,article_number,citation_key) VALUES(@project,@title,@authors,@creators,@year,@date,@type,@publication,@status,@progress,@rating,@doi,@isbn,@url,@abstract,@tags,@evidence,@verificationNotes,@metadataSource,@originalReference,@complete,@favorite,@publisher,@volume,@issue,@pages,@edition,@language,@accessed,@shortTitle,@issn,@place,@articleNumber,@citationKey)`,
+      `INSERT INTO sources(project_id,title,authors,creators,year,date,type,publication,status,progress,rating,doi,isbn,url,abstract,tags,evidence,verification_notes,metadata_source,original_reference,metadata_complete,favorite,publisher,volume,issue,pages,edition,language,accessed,short_title,issn,place,article_number,citation_key,global_id) VALUES(@project,@title,@authors,@creators,@year,@date,@type,@publication,@status,@progress,@rating,@doi,@isbn,@url,@abstract,@tags,@evidence,@verificationNotes,@metadataSource,@originalReference,@complete,@favorite,@publisher,@volume,@issue,@pages,@edition,@language,@accessed,@shortTitle,@issn,@place,@articleNumber,@citationKey,@globalId)`,
     )
     .run({
       project: s.project || null,
@@ -212,7 +240,7 @@ export function insertSource(s) {
       status: s.status || "Inbox",
       progress: Number(s.progress) || 0,
       rating: Number(s.rating) || 0,
-      doi: s.doi || null,
+      doi: normalizeDoi(s.doi) || null,
       isbn: s.isbn || null,
       url: s.url || null,
       abstract: s.abstract || "",
@@ -235,6 +263,7 @@ export function insertSource(s) {
       place: s.place || "",
       articleNumber: s.articleNumber || s.article_number || "",
       citationKey: s.citationKey || s.citation_key || "",
+      globalId: sourceGlobalId(s),
     });
   return sourceById(info.lastInsertRowid);
 }

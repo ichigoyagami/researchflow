@@ -41,7 +41,7 @@ echo.
 
 git diff --cached --quiet
 if errorlevel 1 (
-  git commit -m "Initial ResearchFlow 3.5.3 source"
+  git commit -m "Initial ResearchFlow 3.8.9 source"
   if errorlevel 1 goto failed
 ) else (
   echo There are no new files to commit.

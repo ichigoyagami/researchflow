@@ -35,7 +35,7 @@ git init
 git branch -M main
 git add .
 git status
-git commit -m "Initial ResearchFlow 3.5.3 source"
+git commit -m "Initial ResearchFlow 3.8.9 source"
 git remote add origin https://github.com/YOUR-NAME/researchflow.git
 git push -u origin main
 ```
@@ -48,14 +48,14 @@ Open the repository's **Actions** page and select **Build Windows Installer**, t
 
 ## Publish a versioned release
 
-The tag must match the version in `package.json`. For version 3.5.3:
+The tag must match the version in `package.json`. For version 3.8.9:
 
 ```bash
-git tag -a v3.5.3 -m "ResearchFlow 3.5.3"
-git push origin v3.5.3
+git tag -a v3.8.9 -m "ResearchFlow 3.8.9"
+git push origin v3.8.9
 ```
 
-GitHub Actions will test the source, build `ResearchFlow-Setup-3.5.3.exe`, create the GitHub release and attach the installer automatically.
+GitHub Actions will test the source, build `ResearchFlow-Setup-3.8.9.exe`, create the GitHub release and attach the installer automatically.
 
 The generated installer is not digitally signed unless you later configure a Windows code-signing certificate through encrypted GitHub secrets. Windows SmartScreen may therefore display an unknown-publisher warning even when the build succeeds.
 
